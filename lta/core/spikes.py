@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 SPIKES: dict = {}
+USED: set = set()         # 這次畫圖真的用到、而且有移除點的 (run, 量測值)（v2.217.0：文字結果、圖說要寫拿掉幾點；app._render 每次先清空）
 PAUSED = [False]          # v2.115.0「原始資料模式」：開著時移除的點先放回來看（紀錄不動，關掉模式就再拿掉）
 
 
@@ -23,7 +24,10 @@ def removed(run_id, channel):
     """這一筆、這個量測值移除了哪幾列（set）。原始資料模式（PAUSED）時 = 沒有。"""
     if PAUSED[0]:
         return set()
-    return set((SPIKES.get(int(run_id)) or {}).get(channel) or ())
+    got = set((SPIKES.get(int(run_id)) or {}).get(channel) or ())
+    if got:
+        USED.add((int(run_id), channel))
+    return got
 
 
 def recorded(run_id, channel):

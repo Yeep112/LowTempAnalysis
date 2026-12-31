@@ -254,7 +254,7 @@ def confirm(app, name, args):
     tk.Label(win, text="AI 想要做：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", padx=16, pady=(14, 2))
     tk.Label(win, text=describe_call(name, args), bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"), justify="left",
              wraplength=T.px(460)).pack(anchor="w", padx=16)
-    tk.Label(win, text="允許後可以 Ctrl+Z 復原。", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=16, pady=(4, 8))
+    tk.Label(win, text="允許後可以 Ctrl+Z 復原。", bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(anchor="w", padx=16, pady=(4, 8))
     row = tk.Frame(win, bg=T.CARD)
     row.pack(fill="x", padx=16, pady=(0, 14))
 

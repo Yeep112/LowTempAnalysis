@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
+from .colors import legible
 
 CURSOR_END_CLASSES = ("Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text")
 
@@ -788,7 +789,7 @@ class Segmented(tk.Frame):
         for i, (key, title, sub) in enumerate(options):
             b = tk.Frame(self, bg=T.CHIP, cursor="hand2", padx=10, pady=7)
             t = tk.Label(b, text=title, bg=T.CHIP, fg=T.MUTED, font=T.font(11, "bold"), cursor="hand2")
-            s = tk.Label(b, text=sub, bg=T.CHIP, fg=T.FAINT, font=T.font(8), cursor="hand2")
+            s = tk.Label(b, text=sub, bg=T.CHIP, fg=T.MUTED, font=T.font(8), cursor="hand2")
             t.pack(anchor="w")
             s.pack(anchor="w")
             b.grid(row=0, column=i, sticky="nsew", padx=1)
@@ -830,12 +831,12 @@ class Segmented(tk.Frame):
                     w.configure(bg=a["main"])
                 on = a.get("on", "#ffffff")
                 t.configure(fg=on)
-                s.configure(fg=T.mix_color(on, a["main"], 0.25))
+                s.configure(fg=legible(T.mix_color(on, a["main"], 0.25), a["main"]))
             else:
                 for w in (b, t, s):
                     w.configure(bg=T.CHIP)
                 t.configure(fg=T.MUTED)
-                s.configure(fg=T.FAINT)
+                s.configure(fg=T.MUTED)
             round_box(b, back=T.CHIP, fill=str(b.cget("bg")), radius=7)
         round_box(self, fill=T.CHIP, radius=9)
 
@@ -859,7 +860,7 @@ class ChoiceBar(tk.Frame):
         for i, (key, title, sub, accent) in enumerate(options):
             b = tk.Frame(self, bg=T.CHIP, cursor="hand2", padx=T.px(9), pady=T.px(5))
             t = tk.Label(b, text=title, bg=T.CHIP, fg=T.MUTED, font=T.font(10, "bold"), cursor="hand2", anchor="w")
-            sl = tk.Label(b, text=sub, bg=T.CHIP, fg=T.FAINT, font=T.font(8), cursor="hand2", anchor="w",
+            sl = tk.Label(b, text=sub, bg=T.CHIP, fg=T.MUTED, font=T.font(8), cursor="hand2", anchor="w",
                           justify="left")
             t.pack(anchor="w", fill="x")
             sl.pack(anchor="w", fill="x")
@@ -973,12 +974,12 @@ class ChoiceBar(tk.Frame):
                 for w in ws:
                     w.configure(bg=a["main"])
                 it["title"].configure(fg=on)
-                it["sub"].configure(fg=T.mix_color(on, a["main"], 0.25))
+                it["sub"].configure(fg=legible(T.mix_color(on, a["main"], 0.25), a["main"]))
             else:
                 for w in ws:
                     w.configure(bg=T.CHIP)
                 it["title"].configure(fg=T.BORDER if it["dim"] else T.MUTED)
-                it["sub"].configure(fg=T.BORDER if it["dim"] else T.FAINT)
+                it["sub"].configure(fg=T.FAINT if it["dim"] else T.MUTED)
                 round_box(it["frame"], fill=T.CHIP, radius=7)
         self._overlay_soon()
 
@@ -1009,7 +1010,7 @@ class ChoiceBar(tk.Frame):
             cv.configure(bg=T.CARD)
             cv.delete("all")
             cv.create_image(0, 0, image=self._ov_img, anchor="nw")
-            for lab, fg in ((it["title"], on), (it["sub"], T.mix_color(on, a["main"], 0.25))):
+            for lab, fg in ((it["title"], on), (it["sub"], legible(T.mix_color(on, a["main"], 0.25), a["main"]))):
                 if not lab.winfo_manager():
                     continue
                 inset = _pixels(lab, lab.cget("bd")) + _pixels(lab, lab.cget("padx"))
@@ -1205,7 +1206,7 @@ class FeatureList(tk.Frame):
                 continue
             if a.group != group:
                 group = a.group
-                head = tk.Label(self._page["frame"], text=group, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"), anchor="w")
+                head = tk.Label(self._page["frame"], text=group, bg=T.CARD, fg=T.NOTE, font=T.font(9, "bold"), anchor="w")
                 head.pack(fill="x", pady=(10, 3), padx=2)
                 self._page["order"].append((head, None))
             m = mmap.get(a.name)
@@ -1307,7 +1308,7 @@ class FeatureList(tk.Frame):
                 line = tk.Frame(inner, bg=T.CARD, cursor="hand2")
                 line.pack(fill="x", padx=2)
                 why = self._why.get(name) or next((self._why[n] for n in c["members"] if self._why.get(n)), "")
-                for k, (t, fg, size) in enumerate(((short_name(c.get("merged") or name), T.TEXT, 9), (why, T.FAINT, 8))):
+                for k, (t, fg, size) in enumerate(((short_name(c.get("merged") or name), T.TEXT, 9), (why, T.NOTE, 8))):
                     lab = tk.Label(line, text=t, bg=T.CARD, fg=fg, font=T.font(size), anchor="w", justify="left", padx=T.px(8), cursor="hand2", wraplength=self._fold_wrap())
                     lab.pack(fill="x", pady=(0 if k else T.px(4), 0))
                     self._fold_labs.append(lab)
@@ -1337,7 +1338,7 @@ class FeatureList(tk.Frame):
         if a is None or name in self.cards:
             return
         if not self._page["step"]:
-            lab = tk.Label(self._page["frame"], text="前處理（平常在 🧪 資料處理）", bg=T.CARD, fg=T.FAINT,
+            lab = tk.Label(self._page["frame"], text="前處理（平常在 🧪 資料處理）", bg=T.CARD, fg=T.NOTE,
                            font=T.font(9, "bold"), anchor="w")
             lab.pack(fill="x", pady=(10, 3), padx=2)
             self._page["step"] = dict(label=lab, names=[])
@@ -1431,7 +1432,7 @@ class FeatureList(tk.Frame):
         """最上面的捷徑：一行標題 + 每個功能一個小按鈕（圖示 + 短名稱；換行，窄欄也不會被切掉）。"""
         if not lst:
             return
-        tk.Label(parent, text=title, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"), anchor="w").pack(
+        tk.Label(parent, text=title, bg=T.CARD, fg=T.NOTE, font=T.font(9, "bold"), anchor="w").pack(
             fill="x", pady=(6, 2), padx=2)
         flow = Flow(parent, bg=T.CARD, gap=T.px(4), pady=T.px(1))
         flow.pack(fill="x", padx=2)

@@ -175,7 +175,7 @@ class FlowGuide:
         self.next_btn = ttk.Button(bf, text="下一步 →", style="Accent.TButton", command=lambda: self.go(1))
         self.next_btn.pack(side="right")
         ttk.Button(bf, text="幫我做這一步", style="Small.TButton", command=self.do_step).pack(side="right", padx=6)
-        tk.Label(body, text="（關掉這個小視窗就結束；隨時可以自己操作）", bg=T.CARD, fg=T.FAINT,
+        tk.Label(body, text="（關掉這個小視窗就結束；隨時可以自己操作）", bg=T.CARD, fg=T.NOTE,
                  font=T.font(8)).pack(anchor="w", pady=(6, 0))
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.win.bind("<Escape>", lambda e: self.close())
@@ -829,10 +829,10 @@ class CommandPalette:
         self.lb.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         from .widgets import Tooltip
-        self.clear_btn = tk.Label(foot, text="清掉找過的", bg=T.CARD, fg=T.FAINT, font=T.font(8, "underline"), cursor="hand2")
+        self.clear_btn = tk.Label(foot, text="清掉找過的", bg=T.CARD, fg=T.NOTE, font=T.font(8, "underline"), cursor="hand2")
         self.clear_btn.bind("<Button-1>", lambda e: self.forget(all_=True))
         Tooltip(self.clear_btn, "清掉「🕘 找過的」全部紀錄；只清一個：選到它按 Delete。紀錄只存在這台電腦，匯出設定不會帶出去")
-        tk.Label(foot, text="↑ ↓ 選擇　Enter 直接做　Shift+Enter 只帶我去（閃一下在哪裡）　Esc 關閉", bg=T.CARD, fg=T.FAINT,
+        tk.Label(foot, text="↑ ↓ 選擇　Enter 直接做　Shift+Enter 只帶我去（閃一下在哪裡）　Esc 關閉", bg=T.CARD, fg=T.NOTE,
                  font=T.font(8)).pack(side="right")
         self.lb.bind("<Delete>", lambda e: self.forget())
         self.entry.bind("<Delete>", lambda e: self.forget() if not self.var.get() else None)
@@ -970,7 +970,7 @@ class CommandPalette:
 
     def _head_row(self, title, n):
         self.lb.insert("end", f"── {title}（{n}）")
-        self.lb.itemconfigure("end", foreground=T.FAINT, selectbackground=T.CARD, selectforeground=T.FAINT)
+        self.lb.itemconfigure("end", foreground=T.NOTE, selectbackground=T.CARD, selectforeground=T.NOTE)
         self._rows.append(None)
 
     def _everyday_first(self, q, shown):
@@ -1703,7 +1703,7 @@ class HelpCenter:
         win.bind("<Escape>", lambda e: win.destroy())
         self._fill()
         self._pf = tk.Frame(self.page.body, bg=T.CARD)       # 視窗先出來，說明頁下一刻才畫（不會覺得按了沒反應）
-        tk.Label(self._pf, text="載入中…", bg=T.CARD, fg=T.FAINT, font=T.font(10)).pack(anchor="w")
+        tk.Label(self._pf, text="載入中…", bg=T.CARD, fg=T.NOTE, font=T.font(10)).pack(anchor="w")
         self._pf.pack(fill="both", expand=True)
         self._labels = []
         first = start or ("intro", None)
@@ -1845,7 +1845,7 @@ class HelpCenter:
         for title, target in rows:
             self.lb.insert("end", fit_text(title, room, wide))              # 放不下的寫「…」，不要切在捲軸後面（完整的名稱在右邊那一頁）
             if target is None:
-                self.lb.itemconfigure("end", fg=T.FAINT)
+                self.lb.itemconfigure("end", fg=T.NOTE)
             self.shown.append(target)
         if q:
             first = next((k for k, t in enumerate(self.shown) if t), None)
@@ -2340,7 +2340,7 @@ class HelpCenter:
         if hit:
             self._show_img(holder, name, hit)
             return
-        tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(anchor="w")
+        tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(anchor="w")
         import threading
         res = {}
         threading.Thread(target=lambda: res.setdefault("v", EX.render(name)), daemon=True).start()
@@ -2354,7 +2354,7 @@ class HelpCenter:
                 if res["v"]:
                     self._show_img(holder, name, res["v"])
                 else:
-                    tk.Label(holder, text="（這個功能沒辦法用範例資料畫示意圖）", bg=T.CARD, fg=T.FAINT,
+                    tk.Label(holder, text="（這個功能沒辦法用範例資料畫示意圖）", bg=T.CARD, fg=T.NOTE,
                              font=T.font(9)).pack(anchor="w")
                 return
             if n < 200:
@@ -2370,4 +2370,4 @@ class HelpCenter:
         lab.image = img
         lab.pack(anchor="w")
         lab.bind("<Button-1>", lambda e: self.app._show_example_large(name, hit[1]))
-        tk.Label(holder, text="↑ 點圖看大圖", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w")
+        tk.Label(holder, text="↑ 點圖看大圖", bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(anchor="w")

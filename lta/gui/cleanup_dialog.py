@@ -91,7 +91,7 @@ class CleanupDialog(tk.Toplevel):
             cb.pack(anchor="w")
             if not g["n"]:
                 cb.state(["disabled"])
-            tk.Label(row, text=g["why"], bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left",
+            tk.Label(row, text=g["why"], bg=T.CARD, fg=T.NOTE, font=T.font(8), anchor="w", justify="left",
                      wraplength=T.px(460)).pack(fill="x", padx=(22, 0))
             names = g.get("names") or []
             if names:

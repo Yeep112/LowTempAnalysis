@@ -366,7 +366,7 @@ def build_db(app, parent):
     tip = str(last.exp_name or "")
     if tip:
         Tooltip(b, tip)
-        _lab(f, tip if len(tip) <= 60 else tip[:58] + "…", 8, fg=T.FAINT).pack(anchor="w", pady=(T.px(2), 0))
+        _lab(f, tip if len(tip) <= 60 else tip[:58] + "…", 8, fg=T.NOTE).pack(anchor="w", pady=(T.px(2), 0))
     btns = [b]
     _lab(f, "這個檔案裡有", 9, True, fg=T.MUTED).pack(anchor="w", pady=(T.px(12), T.px(2)))
     for name, n, r in kinds(app)[:6]:

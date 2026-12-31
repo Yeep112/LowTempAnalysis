@@ -56,7 +56,7 @@ from . import icons as IC
 from . import condchips, crumb
 from . import skeleton as SKEL
 from . import keysel, kinkmark, nudge, pairbar, pickbar, postproc, shift_ui, skin, workbar
-from .colors import parse_color, mix, rgb_text
+from .colors import legible, parse_color, mix, rgb_text
 import json
 import math
 import subprocess
@@ -1219,7 +1219,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.apply_left_compact()                       # v2.98.0：矮螢幕 → 量測方式、圖的種類改成一行的小標籤
         tk.Label(parent, text="③ 分析功能", bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"),
                  anchor="w").pack(fill="x", pady=(12, 0))
-        tk.Label(parent, text="常用在上面；變淡的功能不支援目前選取的資料", bg=T.CARD, fg=T.FAINT,
+        tk.Label(parent, text="常用在上面；變淡的功能不支援目前選取的資料", bg=T.CARD, fg=T.NOTE,
                  font=T.font(8), anchor="w").pack(fill="x")
         sf = ScrollFrame(parent)
         sf.pack(fill="both", expand=True, pady=(2, 0))
@@ -1489,7 +1489,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             for d in feats:
                 if d["group"] != group:                    # v2.186.0：一長排圖示中間寫「看圖」「找 Ic」「比較」…，和展開的清單同一組
                     group = d["group"]
-                    tk.Label(sf.body, text=str(group).partition("（")[0], bg=T.CARD, fg=T.FAINT, font=T.font(7, "bold")).pack(fill="x", pady=(T.px(7), T.px(1)))
+                    tk.Label(sf.body, text=str(group).partition("（")[0], bg=T.CARD, fg=T.NOTE, font=T.font(7, "bold")).pack(fill="x", pady=(T.px(7), T.px(1)))
                 page["items"][d["name"]], look = self._rail_tile(sf.body, d, acc)
                 page["looks"].append(look)
         for look, d in zip(page["looks"], top + feats):
@@ -1607,7 +1607,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._mid_btns = {}
 
         def big_btn(parent, key):                    # v2.80.0：⇱ 放大（清單或參數用整個中欄）
-            lb = tk.Label(parent, text="⇱ 放大", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2")
+            lb = tk.Label(parent, text="⇱ 放大", bg=T.CARD, fg=T.NOTE, font=T.font(8), cursor="hand2")
             lb.bind("<Button-1>", lambda e: self.mid_focus(key))
             Tooltip(lb, "這一區用整個中欄（另一區收成一行），小螢幕好用；再按一次還原。也可以點兩下標題")
             self._mid_btns[key] = lb
@@ -1700,7 +1700,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
         # 只放最常用的兩個例子（1366 寬也放得下）；其他寫法在滑鼠提示，太窄時換行而不是被切掉
         self._search_ex_text = "打 run 編號（261, 289-290）、名稱或 T=1..2，按 Enter 就全部選起來疊圖　（其他寫法：滑鼠移到搜尋框）"
-        ex = tk.Label(data, text=self._search_ex_text, bg=T.CARD, fg=T.FAINT,
+        ex = tk.Label(data, text=self._search_ex_text, bg=T.CARD, fg=T.NOTE,
                       font=T.font(8), anchor="w", justify="left")
         self._search_ex = ex
         self._search_row = fr
@@ -2202,7 +2202,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         TXD.setup(self.text, T.ACCENTS["1D"]["text"])
         self.text.tag_configure("head", foreground=T.ACCENTS["1D"]["text"], font=(T.FONT_FAMILY, 10, "bold"), elide=True)      # 和圖的標題寫的一樣：這裡不再寫一次（字還在，複製得到）
         self.text.tag_configure("err", foreground=T.ERROR)
-        self._text_wait = tk.Label(self.text, text="畫好圖之後，算出來的數字、提醒、量測建議寫在這裡", bg=T.TEXT_BG, fg=T.FAINT, font=T.font(9), padx=0, pady=0, cursor="arrow")
+        self._text_wait = tk.Label(self.text, text="畫好圖之後，算出來的數字、提醒、量測建議寫在這裡", bg=T.TEXT_BG, fg=T.MUTED, font=T.font(9), padx=0, pady=0, cursor="arrow")
         self._text_wait.place(x=0, y=0)                   # v2.216.0：還沒有圖的時候以前是一塊空的灰色
         opened = self.gui_settings.get("text_open")
         self._set_text_open(not self._small_screen() if opened is None else bool(opened), save=False)
@@ -2306,7 +2306,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         p.lift()
         p.update_idletasks()                              # v2.202.0：第一次打開時還沒有大小，馬上捲（量測建議）會捲到差一點的地方
         t.focus_set()
-        one_line(self._text_summary, "▾ 點這一列收起（文字結果浮在圖上；「↗ 視窗」可以放到旁邊）").configure(fg=T.FAINT)
+        one_line(self._text_summary, "▾ 點這一列收起（文字結果浮在圖上；「↗ 視窗」可以放到旁邊）").configure(fg=T.NOTE)
         return p
 
     def hide_text_peek(self):
@@ -2323,7 +2323,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """收起時在標題列顯示有幾個 ⚠、和結果的第一行（點一下展開）。"""
         from ..core import brief as BR
         if self._text_open:
-            one_line(self._text_summary, "▾ 點這一列收起（拖曳上方分隔線可以放大）").configure(fg=T.FAINT, cursor="hand2")
+            one_line(self._text_summary, "▾ 點這一列收起（拖曳上方分隔線可以放大）").configure(fg=T.NOTE, cursor="hand2")
             return
         try:
             lines = [ln.strip() for ln in self._text_plain(self.text).splitlines() if ln.strip()]
@@ -3497,7 +3497,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             rb_.pack(side="left", padx=(8, 0))
             Tooltip(rb_, tip)
         tk.Label(dlg, text="範圍（X / Y 範圍）一律是這個分析的所有圖；所有圖裡同一個參數一起改名：用「✎ 軸名稱（所有圖）」。",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12)
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8), justify="left").pack(anchor="w", padx=12)
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="both", expand=True, padx=12)
         entries = {}
@@ -3510,7 +3510,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tr = tk.Frame(body, bg=T.CARD)
         tr.grid(row=1, column=1, columnspan=2, sticky="w")
         tk.Label(tr, text=f"資料名稱：{sup_auto[:60]}" if sup_auto else "資料名稱：（選的資料名稱不一樣或沒有名稱，不自動加標題）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
+                 bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(side="left")
         rb = ttk.Button(tr, text="↺ 用資料名稱", style="Ghost.TButton",
                         command=lambda: sup_var.set(self.auto_title() if auto_var.get() else ""))
         rb.pack(side="left", padx=6)
@@ -3540,7 +3540,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     ttk.Entry(fr, textvariable=vlo, width=10).pack(side="left")
                     tk.Label(fr, text=" ~ ", bg=T.CARD, fg=T.MUTED).pack(side="left")
                     ttk.Entry(fr, textvariable=vhi, width=10).pack(side="left")
-                    tk.Label(body, text=f"目前 {cur[0]:.4g} ~ {cur[1]:.4g}", bg=T.CARD, fg=T.FAINT,
+                    tk.Label(body, text=f"目前 {cur[0]:.4g} ~ {cur[1]:.4g}", bg=T.CARD, fg=T.NOTE,
                              font=T.font(9)).grid(row=row, column=2, sticky="w", padx=8)
                     entries[(k, key)] = (vlo, vhi)
                     row += 1
@@ -3551,7 +3551,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                                    or saved_axes.get(str(k), {}).get(key, ""))
                 tk.Label(body, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=row, column=0, sticky="w", padx=(12, 0))
                 ttk.Entry(body, textvariable=var, width=36).grid(row=row, column=1, sticky="ew", pady=2)
-                tk.Label(body, text=auto[:40], bg=T.CARD, fg=T.FAINT, font=T.font(9)).grid(row=row, column=2, sticky="w", padx=8)
+                tk.Label(body, text=auto[:40], bg=T.CARD, fg=T.NOTE, font=T.font(9)).grid(row=row, column=2, sticky="w", padx=8)
                 entries[(k, key)] = var
                 row += 1
         body.columnconfigure(1, weight=1)
@@ -4107,7 +4107,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for k, g in enumerate(gs_all):
             vis = g["main"].get_visible()
             b = tk.Label(flow.group(), text=("✓ " if vis else "") + g.get("short", g["label"]), cursor="hand2",
-                         bg=acc["soft"] if vis else T.SUBTLE, fg=acc["text"] if vis else T.FAINT,
+                         bg=acc["soft"] if vis else T.SUBTLE, fg=acc["text"] if vis else T.MUTED,
                          font=T.font(8, "bold" if vis else "normal"), padx=T.px(8), pady=T.px(3), bd=0)
             round_box(b, radius=7)                               # v2.213.0：和上面選溫度的膠囊同一種樣子
             img = thumbs.get((skey, k, g["label"]))              # v2.101.0：小縮圖（摺起來的用上次看到的樣子）
@@ -5872,7 +5872,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             var = self.style_vars[key]
             ttk.Spinbox(g, from_=300, to=6000, increment=50, width=5, textvariable=var,
                         command=self._schedule_restyle).pack(side="left", padx=(0, 6))
-        tk.Label(g, text="px", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
+        tk.Label(g, text="px", bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(side="left")
         g = bar2.group()
         ttk.Button(g, text="用目前大小", style="Small.TButton", command=self._freeze_size).pack(side="left")
         g = bar2.group(right=True)
@@ -5893,7 +5893,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         w.bind("<Button-4>", lambda e: self._wheel_offset(e, +1))
         w.bind("<Button-5>", lambda e: self._wheel_offset(e, -1))
         self.gen_widgets["offset"] = w
-        tk.Label(g, text="/條", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        tk.Label(g, text="/條", bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(side="left", padx=(2, 0))
         g = bar3.group()                                     # v2.127.0：太寬的組拆開（Mac 的元件比較寬，以前會被切掉）
         w = ttk.Button(g, text="⇕ 自動", style="Small.TButton", command=self.auto_offset)
         w.pack(side="left")
@@ -5927,7 +5927,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         command=self._commit_general)
         w.pack(side="left")
         self.gen_widgets["smooth"] = w
-        tk.Label(g, text="點", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        tk.Label(g, text="點", bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(side="left", padx=(2, 0))
         for key in ("offset", "smooth"):
             self.gen_widgets[key].bind("<Return>", self._commit_general)
             self.gen_widgets[key].bind("<FocusOut>", self._commit_general)
@@ -5965,7 +5965,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
                "座標範圍：灰字 = 現在自動的範圍（整張圖），直接改成想要的數字按 Enter；有好幾張子圖時先在左邊選哪一張；"
                "用工具列放大鏡框選後按「套用」可以固定那個範圍；「自動」= 回到整張圖。每個功能、每張子圖各自記住。")
-        info = tk.Label(g, text="ⓘ", bg=T.CARD, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
+        info = tk.Label(g, text="ⓘ", bg=T.CARD, fg=T.NOTE, font=T.font(10), cursor="question_arrow")
         info.pack(side="left", padx=(8, 0))
         Tooltip(info, tip)
         for axis in ("x", "y"):
@@ -6404,14 +6404,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.status_var.trace_add("write", lambda *a: one_line(sl, self.status_var.get()) if not self._dead else None)
         self._status_lab = sl
         from .. import __version__
-        self._ver_lab = tk.Label(bar, text=f"v{__version__}", bg=T.CARD, fg=T.FAINT, font=T.font(8, "bold"))
+        self._ver_lab = tk.Label(bar, text=f"v{__version__}", bg=T.CARD, fg=T.NOTE, font=T.font(8, "bold"))
         self._ver_lab.pack(side="right", padx=(4, 10))
         self._ver_lab.bind("<Button-1>", lambda e: self.open_perf_report())
-        self.net_lab = tk.Label(bar, text="🌐 網路", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
+        self.net_lab = tk.Label(bar, text="🌐 網路", bg=T.CARD, fg=T.NOTE, cursor="hand2", font=T.font(9))
         self.net_lab.pack(side="right", padx=(6, 6))                 # 常駐：已連線 / 離線 / 離線模式、幾筆待同步
         self.net_lab.bind("<Button-1>", lambda e: self.net_menu(e))
         Tooltip(self.net_lab, lambda: self._net_tip())
-        self.ai_lab = tk.Label(bar, text="🤖 AI 連線：關", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
+        self.ai_lab = tk.Label(bar, text="🤖 AI 連線：關", bg=T.CARD, fg=T.NOTE, cursor="hand2", font=T.font(9))
         self.ai_lab.pack(side="right", padx=(6, 6))
         self.ai_lab.bind("<Button-1>", lambda e: self.open_ai())
         Tooltip(self.ai_lab, lambda: "AI 連線（MCP）：讓 Claude 等 AI 看到軟體畫面、在你允許時幫你操作。點一下設定" +
@@ -7295,7 +7295,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 sh.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 0))
                 t_lab = tk.Label(sh, text="", bg=T.CARD, fg=T.MUTED, font=T.font(8, "bold"), anchor="w", cursor="hand2")
                 t_lab.pack(side="left")
-                s_lab = tk.Label(sh, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", cursor="hand2")
+                s_lab = tk.Label(sh, text="", bg=T.CARD, fg=T.NOTE, font=T.font(8), anchor="w", cursor="hand2")
                 s_lab.pack(side="left", padx=(8, 0), fill="x", expand=True)
                 for w_ in (sh, t_lab, s_lab):
                     w_.bind("<Button-1>", lambda e, st=store, sc=sec: self._toggle_section(st, sc))
@@ -7421,7 +7421,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     Tooltip(w, tip_text)
             row += 1
             if tip_text and inline_tips:
-                tk.Label(self.param_frame, text="↳ " + tip_text, bg=T.CARD, fg=T.FAINT, font=T.font(8),
+                tk.Label(self.param_frame, text="↳ " + tip_text, bg=T.CARD, fg=T.NOTE, font=T.font(8),
                          wraplength=T.px(400), justify="left", anchor="w").grid(row=row, column=0, columnspan=2,
                                                                           sticky="w", pady=(0, 3))
                 row += 1
@@ -7452,7 +7452,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._hidden_row = None
         if hidden_here:                                          # 最下面一行：隱藏了哪些選項、點一下恢復
             names = "、".join(self._hide_name(q.key, q.label) for q in hidden_here)
-            hl = tk.Label(self.param_frame, text=f"🙈 已隱藏：{names} · 點這裡恢復", bg=T.CARD, fg=T.FAINT,
+            hl = tk.Label(self.param_frame, text=f"🙈 已隱藏：{names} · 點這裡恢復", bg=T.CARD, fg=T.NOTE,
                           font=T.font(8), cursor="hand2", anchor="w", justify="left", wraplength=T.px(380))
             hl.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 2))
             hl.bind("<Button-1>", lambda e, ks=[q.key for q in hidden_here]: self.hide_params(ks, False))
@@ -7461,7 +7461,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._hidden_row = hl
             row += 1
         if not a.params:
-            tk.Label(self.param_frame, text="這個功能沒有參數", bg=T.CARD, fg=T.FAINT,
+            tk.Label(self.param_frame, text="這個功能沒有參數", bg=T.CARD, fg=T.NOTE,
                      font=T.font(9)).grid(row=0, column=0, sticky="w")
         self.item_tree = None
         self._fill_entry = self._fill_key = None
@@ -8126,7 +8126,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             lab = getattr(fr, "_lta_unused_lab", None)
             if every and not self.gui_settings.get("tips_inline") and not getattr(self, "_pf_active", False) and not getattr(self, "_step_keys", None):
                 if lab is None:
-                    lab = fr._lta_unused_lab = tk.Label(fr, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2", anchor="w")
+                    lab = fr._lta_unused_lab = tk.Label(fr, text="", bg=T.CARD, fg=T.NOTE, font=T.font(8), cursor="hand2", anchor="w")
                     lab.bind("<Button-1>", lambda e: self.toggle_unused())
                     Tooltip(lab, "這些參數要配合別的選項才有作用（例如選「描邊」才有描邊的設定）；選了會用到的方式，它們會自己出現")
                 lab.configure(text=f"▸ 還有 {len(every)} 個現在用不到的參數（點一下顯示）" if hide else f"▾ 收起 {len(every)} 個現在用不到的參數")
@@ -8246,7 +8246,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return w
         top = tk.Frame(box, bg=bg, cursor="hand2")            # v2.134.0：收著時只佔一列（以前三、四列，筆電上看不到幾個參數）；整列都可以點
         top.pack(anchor="w", fill="x")
-        w = tk.Label(top, text="✓ 我會用了" if not is_open else "✓ 我會用了，收起來", bg=bg, fg=T.MUTED, cursor="hand2", font=T.font(8, "underline"))
+        w = tk.Label(top, text="✓ 我會用了" if not is_open else "✓ 我會用了，收起來", bg=bg, fg=legible(T.MUTED, bg), cursor="hand2", font=T.font(8, "underline"))
         w.pack(side="right")
         w.bind("<Button-1>", lambda e, n=a.name: self._hide_help(n, True))
         Tooltip(w, "每個功能各自記住；要再看時點參數上方的「ⓘ 顯示這個功能的說明」，或按 F1")
@@ -8346,7 +8346,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         head = tk.Frame(box, bg=bg, cursor="hand2")
         head.pack(fill="x")
         for w, side in ((tk.Label(head, text="▾ ⚛ 可能看到的物理", bg=bg, fg=acc["text"], font=T.font(9, "bold"), cursor="hand2"), "left"),
-                        (tk.Label(head, text="收起來", bg=bg, fg=T.MUTED, font=T.font(8, "underline"), cursor="hand2"), "right")):
+                        (tk.Label(head, text="收起來", bg=bg, fg=legible(T.MUTED, bg), font=T.font(8, "underline"), cursor="hand2"), "right")):
             w.pack(side=side)
             w.bind("<Button-1>", lambda e: self.toggle_physics(False))
         head.bind("<Button-1>", lambda e: self.toggle_physics(False))
@@ -8376,7 +8376,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if hit:
             self._fill_example(holder, name, hit, bg)
             return
-        tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=bg, fg=T.FAINT, font=T.font(8)).pack(anchor="w")
+        tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=bg, fg=T.MUTED, font=T.font(8)).pack(anchor="w")
         busy = self.__dict__.setdefault("_example_busy", set())
         if name in busy:
             return
@@ -8395,7 +8395,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for w in holder.winfo_children():
             w.destroy()
         if not hit:
-            tk.Label(holder, text="（這個功能沒辦法用範例資料畫示意圖）", bg=bg, fg=T.FAINT, font=T.font(8)).pack(anchor="w")
+            tk.Label(holder, text="（這個功能沒辦法用範例資料畫示意圖）", bg=bg, fg=T.MUTED, font=T.font(8)).pack(anchor="w")
             return
         try:
             img = tk.PhotoImage(master=self.root, file=hit[0])
@@ -8405,7 +8405,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         lab.image = img
         lab.pack(anchor="w")
         lab.bind("<Button-1>", lambda e: self._show_example_large(name, hit[1]))
-        tk.Label(holder, text="↑ 範例資料（合成）正確跑出來的樣子；點圖看大圖", bg=bg, fg=T.FAINT,
+        tk.Label(holder, text="↑ 範例資料（合成）正確跑出來的樣子；點圖看大圖", bg=bg, fg=T.MUTED,
                  font=T.font(8)).pack(anchor="w")
 
     def _on_example(self, name, hit):
@@ -9150,7 +9150,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._update_undo_buttons()
         tk.Label(self.param_frame, text="雙擊格子修改，按 Enter 確定；清空 = 用預設（括號內）。"
                  "有個別設定的列會變色，也可以在圖上直接拖曳標記。",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), wraplength=T.px(410), justify="left",
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8), wraplength=T.px(410), justify="left",
                  anchor="w").grid(row=row + 1, column=0, columnspan=2, sticky="w")
         cols = ["run", "T"] + [q.key for q in a.per_item_params]
         tr = ttk.Treeview(self.param_frame, columns=cols, show="headings", height=6, selectmode="browse")
@@ -9197,13 +9197,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                    "−20, 0, 20 = 逐一；只填一個數字 = 全部一樣。可以 Ctrl+Z 復原")
             Tooltip(self._fill_entry, tip)
             tk.Label(self.param_frame, text="例：−20:10:20（起點:間距:終點）、−20:10（補滿）、−20, 0, 20", bg=T.CARD,
-                     fg=T.FAINT, font=T.font(8), anchor="w").grid(row=row + 5, column=0, columnspan=2, sticky="w")
+                     fg=T.NOTE, font=T.font(8), anchor="w").grid(row=row + 5, column=0, columnspan=2, sticky="w")
         self._item_hint_row = row + 6
         tr.bind("<Double-1>", self._edit_item_cell)
         tr.bind("<<TreeviewSelect>>", lambda e: self._on_item_row_select())
         tips = [f"{q.label}：{q.tip}" for q in a.per_item_params if q.tip]
         if tips:
-            tk.Label(self.param_frame, text="↳ " + "　".join(tips), bg=T.CARD, fg=T.FAINT, font=T.font(8),
+            tk.Label(self.param_frame, text="↳ " + "　".join(tips), bg=T.CARD, fg=T.NOTE, font=T.font(8),
                      wraplength=T.px(410), justify="left", anchor="w").grid(row=row + 7, column=0, columnspan=2, sticky="w")
         self.item_tree = tr
         self._item_cols = cols
@@ -9654,7 +9654,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         var = tk.StringVar(value=saved or leg.get_title().get_text())
         ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
         ent.pack(fill="x", padx=12)
-        tk.Label(win, text="這個功能的這張圖都用這個名字；可以用 $...$ 寫數學式，例如 $dV/dI$ @ $B_\\perp$ (mT)", bg=T.CARD, fg=T.FAINT,
+        tk.Label(win, text="這個功能的這張圖都用這個名字；可以用 $...$ 寫數學式，例如 $dV/dI$ @ $B_\\perp$ (mT)", bg=T.CARD, fg=T.NOTE,
                  font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(4, 0))
         err = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", anchor="w")
         err.pack(fill="x", padx=12)
@@ -9720,7 +9720,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                             value="run", variable=scope).pack(anchor="w", padx=12, pady=(6, 0))
         ttk.Radiobutton(win, text="只改這張圖的圖例", value="plot", variable=scope).pack(anchor="w", padx=12)
         tk.Label(win, text="可以用 $...$ 寫數學式，例如 $V_g$ = 10 V；空白 + 確定 = 恢復自動",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=12, pady=(4, 0))
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(anchor="w", padx=12, pady=(4, 0))
 
         lerr = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", anchor="w")
         lerr.pack(fill="x", padx=12)
@@ -9828,7 +9828,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             ttk.Radiobutton(win, text=txt, value=val, variable=scope).pack(anchor="w", padx=12, pady=(4 if val == "plot" else 0, 0))
         tk.Label(win, text="可以用 $...$ 寫數學式，例如 $dI_{ds}/dV_g$ (nS)、$V_{ds}$ (V)；「-」= 不顯示\n"
                  "所有圖裡同一個參數一起改名（例如 appl_TG 都叫 V_BG）：用「✎ 軸名稱（所有圖）」",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(4, 0))
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(4, 0))
 
         def store(value):
             sc_ = scope.get()
@@ -11406,9 +11406,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _render(self, fig, analysis, items, params):
         fig.clear()
         from . import noise_ui as NZ
+        from ..core import spikes as SP, takenout as TO
+        SP.USED.clear()
         with M.holder_as(self.holder_for_items(items)), NZ.Ctx(analysis.name, items) as nz:     # 這幾筆量的時候樣品在哪一種 holder（中途換過時照那一段）
             res = analysis.func(fig, items, params)
         try:                                                 # v2.139.0：⌫ 修 noise「只有這張圖」；文字結果寫修過幾處
+            fig._lta_taken = TO.count([it.run_id for it in items], res)      # v2.217.0：自己拿掉幾點（線接起來了，圖上看不出來）
+            for t_ in TO.lines(fig._lta_taken):
+                res.text = (res.text + "\n" if res.text else "") + t_
             fig._lta_nfix = NZ.fix_view(fig, analysis.name, items, res)
             fig._lta_nfix_n = sum(n_ for _k, n_ in fig._lta_nfix) + nz.fixed
             t_ = NZ.note(analysis.name, items, fig._lta_nfix, nz.fixed)
@@ -12379,7 +12384,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             w.destroy()
         log = self._setting_log
         if not log:
-            tk.Label(body, text="還沒有改過任何設定。改了參數、勾選框、下拉選單之後會列在這裡。", bg=T.CARD, fg=T.FAINT,
+            tk.Label(body, text="還沒有改過任何設定。改了參數、勾選框、下拉選單之後會列在這裡。", bg=T.CARD, fg=T.NOTE,
                      font=T.font(9)).pack(anchor="w", padx=6, pady=10)
             return
         cur_name = self.current[self.category].name
@@ -12392,7 +12397,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             when = time.strftime("%H:%M:%S", time.localtime(e["t"]))
             feat = e["title"] + ("" if e["name"] == cur_name else "　（另一個功能）")
             tag = {"Ctrl+Z": "　↶ 復原 / 重做"}.get(e.get("restore"), "　↶ 改回" if e.get("restore") else "")
-            tk.Label(left, text=f"{when}　{feat}{tag}", bg=T.CARD, fg=T.FAINT,
+            tk.Label(left, text=f"{when}　{feat}{tag}", bg=T.CARD, fg=T.NOTE,
                      font=T.font(8), anchor="w").pack(fill="x")
             tk.Label(left, text=f"{e['label']}：{self._fmt_val(e['old'])} → {self._fmt_val(e['new'])}", bg=T.CARD,
                      fg=T.TEXT, font=T.font(10), anchor="w", justify="left", wraplength=T.px(420)).pack(fill="x")
@@ -12962,7 +12967,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         for c, h in enumerate(("run", "名稱", "自動找到", "這一筆用（A；空白 = 自動）", "目前用")):
-            tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
+            tk.Label(body, text=h, bg=T.CARD, fg=T.NOTE, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
         vars_ = {}
         if not runs:
             tk.Label(body, text="這個資料庫沒有 lock-in 通道（名稱有 Lockin 的量測值）", bg=T.CARD, fg=T.MUTED).grid(
@@ -12980,7 +12985,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             tk.Label(body, text=M.si_text(ac, "A") if ac else "—", bg=T.CARD, fg=fg, font=T.font(9)).grid(row=k, column=2, sticky="w")
             v = tk.StringVar(value=f"{self._lockin_amp[r.run_id]:g}" if r.run_id in self._lockin_amp else "")
             ttk.Entry(body, textvariable=v, width=10).grid(row=k, column=3, sticky="w", padx=(0, 8), pady=1)
-            tk.Label(body, text="1 nA（哪裡都沒寫，先用這個）" if src == PL.LOCKIN_SRC_NONE else f"{M.si_text(amp, 'A')}（{src}）", bg=T.CARD, fg=T.FAINT if src != PL.LOCKIN_SRC_NONE else T.ERROR,
+            tk.Label(body, text="1 nA（哪裡都沒寫，先用這個）" if src == PL.LOCKIN_SRC_NONE else f"{M.si_text(amp, 'A')}（{src}）", bg=T.CARD, fg=T.NOTE if src != PL.LOCKIN_SRC_NONE else T.ERROR,
                      font=T.font(8)).grid(row=k, column=4, sticky="w")
             vars_[r.run_id] = v
         allf = tk.Frame(dlg, bg=T.CARD)
@@ -13379,7 +13384,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tb.pack()
         tb.bind("<Button-1>", lambda e: self.cards_menu(e.x_root, e.y_root))
         Tooltip(tb, "全部的結果卡一次複製成表格：Excel（數值、誤差、單位分開三欄）、LaTeX、Markdown")
-        fold = tk.Label(flow.group(), text="▴ 收成一行", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2")
+        fold = tk.Label(flow.group(), text="▴ 收成一行", bg=T.CARD, fg=T.NOTE, font=T.font(8), cursor="hand2")
         fold.pack()
         fold.bind("<Button-1>", lambda e: self.set_cards_open(False))
         Tooltip(fold, "提示、結果卡、一鍵按鈕收成一行，圖區多一點高度（矮螢幕預設收起；這個選擇會記住）")
@@ -14189,7 +14194,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 for i, (text, tip, on, cmd) in enumerate(items):
                     g = flow.group()
                     if i == 0:                               # 「輔助：」和第一顆放在同一組：不會單獨掉在行尾
-                        tk.Label(g, text="│ 輔助：", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
+                        tk.Label(g, text="│ 輔助：", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(side="left")
                     b = ttk.Button(g, text=("✓ " if on else "＋ ") + text,
                                    style="SmallAccent.TButton" if on else "Small.TButton", command=cmd)
                     b.pack(side="left")

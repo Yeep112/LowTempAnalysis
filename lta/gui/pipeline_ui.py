@@ -86,7 +86,7 @@ class PipelineDialog:
         lst = tk.Frame(self.body, bg=T.CARD)
         lst.pack(fill="x", **pad)
         if not pipe["steps"]:
-            tk.Label(lst, text="還沒有步驟：按下面的「＋ 加一步」或選一個範本。", bg=T.CARD, fg=T.FAINT,
+            tk.Label(lst, text="還沒有步驟：按下面的「＋ 加一步」或選一個範本。", bg=T.CARD, fg=T.NOTE,
                      font=T.font(9)).pack(anchor="w", pady=6)
         n = len(pipe["steps"])
         self.detail_buttons = {}
@@ -130,7 +130,7 @@ class PipelineDialog:
         ttk.Button(bot, text="關閉", style="Small.TButton", command=self.close).pack(side="right")
         steps = PL.active_steps(pipe)
         txt = ("目前：" + PL.describe(steps)) if steps else "目前：不處理（使用原始資料）"
-        tk.Label(self.body, text=txt, bg=T.CARD, fg=acc["text"] if steps else T.FAINT, font=T.font(9, "bold"),
+        tk.Label(self.body, text=txt, bg=T.CARD, fg=acc["text"] if steps else T.NOTE, font=T.font(9, "bold"),
                  anchor="w", justify="left", wraplength=T.px(600)).pack(fill="x", pady=(4, 12), **pad)
         # v2.101.0（建議 25）：處理前後的小圖；v2.102.0：可以選預覽哪一筆，還沒讀進來的在背景讀
         infos = app._selected_infos() if app.db else []
@@ -146,7 +146,7 @@ class PipelineDialog:
             cbp = ttk.Combobox(pr, textvariable=self.prev_var, values=names, state="readonly", width=16)
             cbp.pack(side="left", padx=(6, 0))
             cbp.bind("<<ComboboxSelected>>", lambda e: self._pick_preview(self.prev_var.get()))
-        self.prev_lab = tk.Label(self.body, bg=T.CARD, fg=T.FAINT, font=T.font(9), anchor="w", justify="left")
+        self.prev_lab = tk.Label(self.body, bg=T.CARD, fg=T.NOTE, font=T.font(9), anchor="w", justify="left")
         self.prev_lab.pack(fill="x", pady=(0, 12), **pad)
         self._schedule_preview()
         if n != self._n:                                 # 步驟數變了 → 視窗重新包住內容（不超過螢幕，超過就捲動）

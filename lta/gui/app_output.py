@@ -299,14 +299,14 @@ class OutputMixin:
             s_var.set(f"{a.title(self.probe)} · {tag}".strip(" ·"))
         ttk.Button(sf, text="用功能名稱 + run", style="Small.TButton", command=auto_title).pack(side="left")
         tk.Label(dlg, text=f"大小：{ST.export_label(ST.export_cfg(self.gui_settings))}（Ctrl+Shift+S 可以改）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=12, pady=(6, 0))
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(anchor="w", padx=12, pady=(6, 0))
         pv = tk.Frame(dlg, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER, height=T.px(310))
         pv.pack(fill="x", padx=12, pady=(6, 0))
         try:
             pv.pack_propagate(False)                       # 先留好預覽的位置（視窗大小一開始就對）
         except Exception:
             _swallowed()
-        pv_lab = tk.Label(pv, text="預覽產生中…", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8))
+        pv_lab = tk.Label(pv, text="預覽產生中…", bg=T.SUBTLE, fg=T.MUTED, font=T.font(8))
         pv_lab.pack(padx=4, pady=4)
         state = {"job": None, "img": None, "tmp": None}
 
@@ -480,7 +480,7 @@ class OutputMixin:
             return
         try:
             if self._ai is None:
-                lab.configure(text="🤖 AI 連線：關", fg=T.FAINT, font=T.font(9))
+                lab.configure(text="🤖 AI 連線：關", fg=T.NOTE, font=T.font(9))
             else:
                 if getattr(self, "_offline", False):
                     lab.configure(text=f"🤖 AI 連線中（{self._ai_perm_label()}）· 🌐 離線中", fg=T.WARNING,
@@ -631,7 +631,7 @@ class OutputMixin:
         b_conn.pack(side="left", padx=(6, 0))
         Tooltip(b_conn, "確認 token 對不對，顯示 bot 的名稱")
         st1 = lab(f"✓ 已連上 @{cfg['bot']}" if cfg.get("bot") and cfg.get("token") else
-                  (cfg.get("token_problem") or "還沒連線"), fg=T.FAINT, size=8)
+                  (cfg.get("token_problem") or "還沒連線"), fg=T.NOTE, size=8)
         lab("② 在 Telegram 打開你的 bot、按 Start（或傳任何一句話），再按「找我的帳號」", fg=T.TEXT, size=10,
             pady=(10, 0))
         ff = tk.Frame(dlg, bg=T.CARD)
@@ -640,7 +640,7 @@ class OutputMixin:
         b_find.pack(side="left")
         Tooltip(b_find, "從你對 bot 傳的訊息找到你（之後只傳給這個帳號）")
         st2 = tk.Label(ff, text=f"✓ 會傳給：{cfg.get('name') or cfg.get('chat_id')}" if cfg.get("chat_id") else "還沒找到",
-                       bg=T.CARD, fg=T.FAINT, font=T.font(8))
+                       bg=T.CARD, fg=T.NOTE, font=T.font(8))
         st2.pack(side="left", padx=8)
         lab("③ 要通知什麼", fg=T.TEXT, size=10, pady=(10, 0))
         runs_var = tk.BooleanVar(value=bool(cfg.get("notify_runs", True)))
@@ -654,8 +654,8 @@ class OutputMixin:
                               variable=photo_var)
         cb3.pack(anchor="w", padx=18)
         lab("訊息裡會附上 yeep:// 連結：Telegram 不會讓它變成可以點的連結，點一下複製 → Win+R → 貼上 → Enter 就會開。",
-            fg=T.FAINT, size=8, pady=(4, 0))
-        st3 = lab("", fg=T.FAINT, size=8, pady=(6, 0))
+            fg=T.NOTE, size=8, pady=(4, 0))
+        st3 = lab("", fg=T.NOTE, size=8, pady=(6, 0))
         state = dict(cfg)
 
         def cur_token():
@@ -667,7 +667,7 @@ class OutputMixin:
             if not TG.valid_token(tok):
                 st1.config(text="✗ token 格式不對：從 @BotFather 的訊息完整複製「數字:一長串英數字」", fg=T.ERROR)
                 return
-            st1.config(text="連線中…", fg=T.FAINT)
+            st1.config(text="連線中…", fg=T.NOTE)
 
             def done(me, err):
                 if err:
@@ -682,7 +682,7 @@ class OutputMixin:
             if not TG.valid_token(tok):
                 st2.config(text="先完成 ①", fg=T.ERROR)
                 return
-            st2.config(text="尋找中…", fg=T.FAINT)
+            st2.config(text="尋找中…", fg=T.NOTE)
 
             def done(who, err):
                 if err:
@@ -721,7 +721,7 @@ class OutputMixin:
             if not TG.ready(c):
                 st3.config(text="✗ 還沒完成 ① ②", fg=T.ERROR)
                 return
-            st3.config(text="傳送中…", fg=T.FAINT)
+            st3.config(text="傳送中…", fg=T.NOTE)
             from ..core import yeepurl
             link = yeepurl.build("lta", "open", db=self.db.path) if self.db else None
             text = TG.format_message("LowTempAnalysis 測試訊息", ["收到這則就設定好了 🎉"], link)
@@ -993,7 +993,7 @@ class OutputMixin:
                 lab.configure(text=f"🌐 {fl[0]}", fg=T.SUCCESS)
             else:
                 self._net_flash_until = None
-                fg = T.WARNING if (mode or online is False or q) else (T.SUCCESS if online else T.FAINT)
+                fg = T.WARNING if (mode or online is False or q) else (T.SUCCESS if online else T.NOTE)
                 lab.configure(text=f"{icon} {NS.state_text(online, mode, q)}", fg=fg)
         except tk.TclError:
             pass
@@ -2281,7 +2281,7 @@ class OutputMixin:
         font_var = tk.StringVar(value=ex["font"])
         ttk.Combobox(body, textvariable=font_var, values=ST.EXPORT_FONTS, state="readonly", width=8).grid(
             row=4, column=2, columnspan=2, sticky="w", pady=(6, 0))
-        tk.Label(body, text="（軸標籤的大小，其他文字等比例縮放；論文單欄常用 7–9 pt）", bg=T.CARD, fg=T.FAINT,
+        tk.Label(body, text="（軸標籤的大小，其他文字等比例縮放；論文單欄常用 7–9 pt）", bg=T.CARD, fg=T.NOTE,
                  font=T.font(9)).grid(row=5, column=0, columnspan=5, sticky="w", padx=(18, 0))
         tk.Label(body, text=f"解析度：{int(self.settings.get('dpi', 300))} dpi（在 ⚙ 設定 → 資料與輸出 修改）",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=6, column=0, columnspan=5, sticky="w", pady=(8, 0))
@@ -2290,7 +2290,7 @@ class OutputMixin:
                                                                          pady=(8, 0))
         tk.Label(body, text="（同一張圖 = 同一個功能、同樣的 run：用放大鏡框好一段存圖，下次再存自動用那一段；"
                             "畫面上自己縮放過就用現在看到的）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
+                 bg=T.CARD, fg=T.NOTE, font=T.font(9), wraplength=T.px(460), justify="left").grid(
             row=8, column=0, columnspan=5, sticky="w", padx=(18, 0))
         tk.Label(body, text="存圖 / CSV 時的結果檔", bg=T.CARD, fg=T.TEXT).grid(row=9, column=0, columnspan=2,
                                                                          sticky="w", pady=(8, 0))
@@ -2299,7 +2299,7 @@ class OutputMixin:
         rf_box.grid(row=9, column=2, columnspan=3, sticky="w", pady=(8, 0))
         Tooltip(rf_box, "結果檔（.mtres.json）記下資料庫、run、GUID、分析參數和結果，Magic Tool 等軟體可以讀")
         tk.Label(body, text="（每次詢問：存好圖 / CSV 後問要不要存、存在哪；自動：直接存在圖旁邊）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
+                 bg=T.CARD, fg=T.NOTE, font=T.font(9), wraplength=T.px(460), justify="left").grid(
             row=10, column=0, columnspan=5, sticky="w", padx=(18, 0))
         r0 = self.save_rule()
         rule_on = tk.BooleanVar(value=bool(r0))
@@ -2505,7 +2505,7 @@ class OutputMixin:
         Tooltip(ue, "所有 Yeep 軟體共用的顯示名稱（存在 %LOCALAPPDATA%\\Yeep\\identity.json）；"
                     "結果檔的 user 欄位用這個")
         tk.Label(uf, text="" if ID.exists() else "（第一次使用：輸入你的名字，之後所有軟體共用）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(side="left")
         last = self.gui_settings.get("result_dir")
         other0 = last if last and os.path.isdir(last) else same
         state = {"done": False}
@@ -2564,7 +2564,7 @@ class OutputMixin:
                         "⚙ 存圖設定可以改回每次問，或另外存 PDF、CSV")
         win._rule_var = rule_var
         tk.Label(dlg, text="不想每次都問：⚙ 存圖設定 →「存圖 / CSV 時的結果檔」改成自動存或不存",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left", wraplength=T.px(440)).pack(
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8), justify="left", wraplength=T.px(440)).pack(
             anchor="w", padx=12, pady=(2, 10))
         win.protocol("WM_DELETE_WINDOW", lambda: choose("skip"))
         win._choose = choose

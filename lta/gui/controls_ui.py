@@ -79,7 +79,7 @@ class ControlsDialog(tk.Toplevel):
         b = ttk.Button(bar, text="複製清單", style="Small.TButton", command=self.copy)
         b.pack(side="right", padx=T.px(6))
         Tooltip(b, "整張清單變成文字：貼到筆記、或論文的補充資料")
-        self.note = tk.Label(bar, text="自己勾的只存在這台電腦", bg=T.CARD, fg=T.FAINT, font=T.font(9), anchor="w")
+        self.note = tk.Label(bar, text="自己勾的只存在這台電腦", bg=T.CARD, fg=T.NOTE, font=T.font(9), anchor="w")
         self.note.pack(side="left")
         top = tk.Frame(self, bg=T.CARD)
         top.pack(fill="x")

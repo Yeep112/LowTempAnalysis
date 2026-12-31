@@ -63,7 +63,7 @@ class SettingsDialog:
         self.find_var = tk.StringVar()
         self.find_entry = ttk.Entry(sr, textvariable=self.find_var, width=22)
         self.find_entry.pack(side="left", padx=6)
-        self.find_lab = tk.Label(sr, text="打關鍵字按 Enter（再按一次找下一個）", bg=T.BG, fg=T.FAINT, font=T.font(8))
+        self.find_lab = tk.Label(sr, text="打關鍵字按 Enter（再按一次找下一個）", bg=T.BG, fg=T.MUTED, font=T.font(8))
         self.find_lab.pack(side="left")
         self.find_entry.bind("<Return>", lambda e: (self.find(self.find_var.get(), again=True), "break")[1])
         self._find_last = (None, -1)
@@ -182,7 +182,7 @@ class SettingsDialog:
     def _h(self, parent, text, sub=None):
         tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"), anchor="w").pack(fill="x", pady=(6, 0))
         if sub:
-            tk.Label(parent, text=sub, bg=T.CARD, fg=T.FAINT, font=T.font(9), anchor="w", justify="left",
+            tk.Label(parent, text=sub, bg=T.CARD, fg=T.NOTE, font=T.font(9), anchor="w", justify="left",
                      wraplength=T.px(700)).pack(fill="x", pady=(0, 6))
 
     def _swatch(self, parent, color, w=3, cmd=None):
@@ -536,7 +536,7 @@ class SettingsDialog:
         ttk.Combobox(live_row, textvariable=self.live_var, values=[str(x) for x in self.app.LIVE_CHOICES],
                      width=5).pack(side="left", padx=6)
         tk.Label(live_row, text="秒看一次資料庫（量測中想看得更即時就調小；資料庫放在網路磁碟時別太小）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(side="left")
         self._h(f, "效能（舊電腦）", "電腦比較舊、資料庫很大時，這裡可以讓軟體比較不卡、不會因為記憶體不足而閃退。")
         from ..core import sysinfo
         lite_row = tk.Frame(f, bg=T.CARD)
@@ -547,9 +547,9 @@ class SettingsDialog:
                      width=6).pack(side="left", padx=8)
         auto_on = sysinfo.is_old_pc()
         tk.Label(lite_row, text=f"這台電腦：{sysinfo.describe()}（自動 = {'開' if auto_on else '關'}）",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(side="left")
         tk.Label(f, text="舊電腦模式：螢幕上超過 4000 點的線先抽點顯示（尖峰保留，存圖仍用全部的點）、"
-                         "縮圖不預先算、資料快取上限較小。", bg=T.CARD, fg=T.FAINT, font=T.font(8),
+                         "縮圖不預先算、資料快取上限較小。", bg=T.CARD, fg=T.NOTE, font=T.font(8),
                  justify="left", wraplength=T.px(520)).pack(anchor="w")
         cache_row = tk.Frame(f, bg=T.CARD)
         cache_row.pack(fill="x", pady=(4, 0))
@@ -557,7 +557,7 @@ class SettingsDialog:
         self.cache_var = tk.StringVar(value=str(self.app.gui_settings.get("cache_mb", "自動")))
         ttk.Combobox(cache_row, textvariable=self.cache_var, values=["自動", "256", "512", "1024", "2048"],
                      width=8).pack(side="left", padx=8)
-        tk.Label(cache_row, text=f"目前：{self.app.cache.usage_text()}", bg=T.CARD, fg=T.FAINT,
+        tk.Label(cache_row, text=f"目前：{self.app.cache.usage_text()}", bg=T.CARD, fg=T.NOTE,
                  font=T.font(8)).pack(side="left")
         from . import perf_ui                                 # v2.104.0：最近一週最慢的 5 件事（不用靠 AI 讀）
         wrow = tk.Frame(f, bg=T.CARD)
@@ -617,7 +617,7 @@ class SettingsDialog:
         self.start_db = tk.StringVar(value=self.app.gui_settings.get("start_db", "上次開的"))
         ttk.Combobox(sdf, textvariable=self.start_db, values=("上次開的", "最新的"), state="readonly",
                      width=10).pack(side="left", padx=(4, 0))
-        tk.Label(sdf, text="（最新的 = 最後修改的資料庫，例如正在量的）", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
+        tk.Label(sdf, text="（最新的 = 最後修改的資料庫，例如正在量的）", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(side="left")
         self.bg_three = tk.BooleanVar(value=self.app.gui_settings.get("bg_three", True))
         WrapCheck(f, wraplength=T.px(760), text="底色只用三種：視窗、白色卡片、強調色淡底（關掉 = 以前好幾種很接近的灰；重新開啟後生效）",
                         variable=self.bg_three).pack(anchor="w")
@@ -826,7 +826,7 @@ class SettingsDialog:
                          wraplength=T.px(640)).grid(row=r, column=1, sticky="w")
                 r += 1
         tk.Label(f, text="更新時會先把目前的程式備份到工具資料夾的 _backup\\（保留最近 3 份）；"
-                 "設定、jobs 裡的設定檔、資料總表都不會被覆蓋。", bg=T.CARD, fg=T.FAINT,
+                 "設定、jobs 裡的設定檔、資料總表都不會被覆蓋。", bg=T.CARD, fg=T.NOTE,
                  font=T.font(9), wraplength=T.px(700), justify="left").pack(anchor="w", pady=(6, 0))
 
     def _bug_report(self):
@@ -868,7 +868,7 @@ class SettingsDialog:
             Tooltip(b, tip)
         st = getattr(self.app, "_startup_s", None)
         if st:
-            tk.Label(f, text=f"這次開啟花了 {st:.1f} 秒", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(anchor="w", pady=(6, 0))
+            tk.Label(f, text=f"這次開啟花了 {st:.1f} 秒", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(anchor="w", pady=(6, 0))
 
     # ------------------------------------------------------------------ 儲存
     def save(self, restart=False):

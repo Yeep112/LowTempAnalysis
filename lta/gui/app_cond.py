@@ -616,7 +616,7 @@ class CondMixin:
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         for c, h in enumerate(("閘極參數", "介電層", "ε_r", "厚度 d (nm)", "V₀ (V)", "")):
-            tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
+            tk.Label(body, text=h, bg=T.CARD, fg=T.NOTE, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
         rows = {}
         mats = list(GC.MATERIALS)
 
@@ -641,7 +641,7 @@ class CondMixin:
             ttk.Entry(body, textvariable=r["eps"], width=6).grid(row=2 * k - 1, column=2, sticky="w", padx=(0, 8), pady=(4, 0))
             ttk.Entry(body, textvariable=r["d"], width=8).grid(row=2 * k - 1, column=3, sticky="w", padx=(0, 8), pady=(4, 0))
             ttk.Entry(body, textvariable=r["V0"], width=9).grid(row=2 * k - 1, column=4, sticky="w", padx=(0, 8), pady=(4, 0))
-            lab = tk.Label(body, text=info_text(r), bg=T.CARD, fg=T.FAINT, font=T.font(8))
+            lab = tk.Label(body, text=info_text(r), bg=T.CARD, fg=T.NOTE, font=T.font(8))
             lab.grid(row=2 * k, column=1, columnspan=5, sticky="w")
             prov = GC.provenance_text(n)
             if prov:
@@ -672,7 +672,7 @@ class CondMixin:
             tk.Label(db_, text=f"V、{nt} =", bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack(side="left")
             vt_var = tk.StringVar(value="" if d.get("Vt0") is None else f"{d['Vt0']:g}")
             ttk.Entry(db_, textvariable=vt_var, width=8).pack(side="left", padx=4)
-            tk.Label(db_, text="V（空白 = 用各自的 V₀；「電荷中性線」頁的 n–D 自動校正會填）", bg=T.CARD, fg=T.FAINT,
+            tk.Label(db_, text="V（空白 = 用各自的 V₀；「電荷中性線」頁的 n–D 自動校正會填）", bg=T.CARD, fg=T.NOTE,
                      font=T.font(8)).pack(side="left")
             dual_vars = (nb, nt, vb_var, vt_var, d.get("src") or "手動")
         o = GC.opts()
@@ -691,7 +691,7 @@ class CondMixin:
                  "D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)。\n"
                  "ε_r 跟著材料（SiO₂ 3.9、hBN 3.5、Al₂O₃ 9、HfO₂ 25），選「自訂」可以填任意值；"
                  "頂部 hBN 是轉移的，厚度每個樣品不同（用 AFM 量）。",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(6, 0))
+                 bg=T.CARD, fg=T.NOTE, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(6, 0))
 
         def ok():
             new = {}
@@ -811,7 +811,7 @@ class CondMixin:
         body.pack(fill="x", padx=12)
         for c, h in enumerate(("參數", "資料庫單位", "是哪一種數據", "自動的名稱", "名稱（下拉或自己打，空白 = 自動）", "顯示單位",
                                "用在")):
-            tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 10))
+            tk.Label(body, text=h, bg=T.CARD, fg=T.NOTE, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 10))
         kind_keys = list(M.AXIS_KINDS)
         kind_labels = [M.AXIS_KINDS[k]["label"] for k in kind_keys]
         kind_vars, unit_vars, name_boxes, unit_boxes = {}, {}, {}, {}
@@ -850,7 +850,7 @@ class CondMixin:
             ub = ttk.Combobox(body, textvariable=uv, width=7)
             ub.grid(row=k, column=5, sticky="w", padx=(0, 10), pady=1)
             unit_boxes[n], unit_vars[n] = ub, uv
-            tk.Label(body, text=f"{used} 筆", bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=k, column=6, sticky="w")
+            tk.Label(body, text=f"{used} 筆", bg=T.CARD, fg=T.NOTE, font=T.font(8)).grid(row=k, column=6, sticky="w")
             sym_vars[n] = var
             fill_choices(n, first=True)
             kb.bind("<<ComboboxSelected>>", lambda e, n_=n: fill_choices(n_))

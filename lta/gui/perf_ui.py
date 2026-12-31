@@ -86,7 +86,7 @@ def open_window(app):
     for n, m, x, c in rows[:30]:
         tree.insert("", "end", values=(n, f"{m:.2f}", f"{x:.2f}", c))
     tree.pack(fill="both", expand=True, padx=pad)
-    tk.Label(win, text=f"畫面卡住（> 0.45 秒沒反應）：{n_stall} 次", bg=T.CARD, fg=T.WARNING if n_stall else T.FAINT,
+    tk.Label(win, text=f"畫面卡住（> 0.45 秒沒反應）：{n_stall} 次", bg=T.CARD, fg=T.WARNING if n_stall else T.NOTE,
              font=T.font(9)).pack(anchor="w", padx=pad, pady=(4, 0))
     bar = tk.Frame(win, bg=T.CARD)
     bar.pack(fill="x", padx=pad, pady=pad)

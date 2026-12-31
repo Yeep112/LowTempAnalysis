@@ -660,7 +660,7 @@ class PaperWindow(Editor):
         for text, tip, fn, style in () if self.sheet is not None else (("⬇ 存圖…", "PDF、SVG 是向量（投稿、Illustrator）；PNG、TIFF 照右邊「版面」設定的解析度。大小就是公分數，放進論文不用再縮放（Ctrl+S）", lambda: self.save(), "Accent.TButton"),
                                      ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton"),
                                      ("加入簡報籃", BASKET_TIP, self.to_basket, "Small.TButton"),
-                                     ("⧉ 圖說", "複製圖說的草稿：照圖上真的有的寫（軸、溫度、磁場、軸有沒有打斷），〔…〕是要你自己補的", self.copy_words, "Small.TButton"),
+                                     ("⧉ 圖說", "複製圖說的草稿：照圖上真的有的寫（軸、溫度、磁場、軸有沒有打斷、自己拿掉過幾點），〔…〕是要你自己補的", self.copy_words, "Small.TButton"),
                                      ("加到論文圖板…", "取名字（例如 Fig2a）存進 01 Figure\\paper；設定一起記著，之後可以全部重新匯出、整批換樣式（成果庫 → 論文圖板），或拼成 (a)(b)(c)（最上面的「◫ 拼圖」）", self.to_board, "Small.TButton")):
             b = ttk.Button(bar, text=text, style=style, width=0, command=fn)
             b.pack(side="right", padx=(T.px(5), 0))
@@ -859,7 +859,7 @@ class PaperWindow(Editor):
             self.choice("點", ("curves", name, "marker"), PF.MARKERS[:-1], width=9)(low)
             self.rows[name] = (sw, e)
         if len(found) > 40:
-            tk.Label(self.each, text=f"還有 {len(found) - 40} 條沒有列出來（用上面的設定一起改）", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(anchor="w")
+            tk.Label(self.each, text=f"還有 {len(found) - 40} 條沒有列出來（用上面的設定一起改）", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(anchor="w")
         for fn in self.fields[start:]:
             fn._each = True
 

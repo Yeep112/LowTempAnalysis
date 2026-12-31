@@ -1099,6 +1099,16 @@ def torn(q):
     return dict(gone=np.isin(np.arange(n), [*q.get("off_v", ()), *q.get("off_d", ())]), stop=flag("beyond") | flag("dead"))
 
 
+def by_hand(parts):
+    """手動拿掉的點 → {run: 幾個磁場}（Result.taken，v2.217.0）。平均過的拆回每一張；兩種描法拿掉同一個磁場只算一次。"""
+    out = {}
+    for q in (m for q in parts for m in AV.members(q)):
+        n = len({*q.get("off_v", ()), *q.get("off_d", ())})
+        if n:
+            out[int(q["run"])] = out.get(int(q["run"]), 0) + n
+    return out
+
+
 def tracer(p, fs):
     """→ trace(一邊的 side_map) = 描一次、分兩種 Ic（不看手動改的）；給重掃的先平均電壓再找小台階用（v2.213.0）。"""
     lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
@@ -2016,7 +2026,7 @@ def ic_trace(fig, items, p):
     from .next_scan import fixed_field
     use = next((groups[i] for i in full if group_way(groups[i]) in mids), None)
     plan = SM.average_plan([m for q in parts for m in AV.members(q)], fs, unit, ss, bu)      # 第一個 Ic 看不到的地方：平均幾次（v2.206.0）
-    return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, advice=(fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else []) + plan,
+    return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, taken=by_hand(parts), advice=(fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else []) + plan,
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True, names=call,
                             move=lambda pid, yv: _moved(pid, yv * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[(t, stay(f)) for t, f in I0.buttons(zero, p, fs, unit, [r for i in full for q in groups[i] for r in AV.runs_in(q)]) + SM.buttons(parts, p)] + fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(AV.align_now))] if AV.moved_only(meant) else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else

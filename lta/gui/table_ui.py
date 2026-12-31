@@ -224,7 +224,7 @@ class TableWindow:
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.hint = tk.Label(foot, text="點表頭排序（再點一次反過來）；點一列 = 圖上圈出那一點（有畫在圖上的話），有 run 編號的那一筆加粗。", bg=T.CARD, fg=T.FAINT,
+        self.hint = tk.Label(foot, text="點表頭排序（再點一次反過來）；點一列 = 圖上圈出那一點（有畫在圖上的話），有 run 編號的那一筆加粗。", bg=T.CARD, fg=T.NOTE,
                              font=T.font(8), anchor="w", justify="left", wraplength=T.px(600))
         self.hint.pack(fill="x")
         win.protocol("WM_DELETE_WINDOW", self.close)

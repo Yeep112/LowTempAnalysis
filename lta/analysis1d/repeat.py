@@ -394,7 +394,7 @@ def repeat(fig, items, p):
     actions = [("把找到的降溫填進去，自己改", _filler(starts))] if how == "log" and starts else [("設定冷凍機 log（自動分第幾次降溫）", lambda app: app.open_fridge())] if how == "none" else []
     there = {r["run"] for b in bs for r in b["plus"] + b["minus"]}
     lines = LO.said([(it.run_id, "條件（溫度、磁場、閘極）和別筆不一樣、正負配不到兩對，或找不到跳起來的地方") for it in items if it.run_id not in there]) + lines
-    return Result(text="\n".join(lines), cards=cards, advice=advice, actions=actions,
+    return Result(text="\n".join(lines), cards=cards, advice=advice, actions=actions, taken={r: sum(q["off"] for q in reads if q["run"] == r) for r in {q["run"] for q in reads}},
                   export={"repeat": (["set", "run_plus", "run_minus", f"I+ ({u})", f"I- ({u})", f"I+ + I- ({u})"], rows),
                           "repeat_mean": (["set", "B in name (T)", "cooldown", "pairs", f"I+ ({u})", "err", f"I- ({u})", "err", f"I+ + I- ({u})", "err", "95% half width", "not zero"], mean)},
                   pick=dict(ax=a1, axes=[a1, a2], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs, off0), moved=lambda pid: ("fix", pid)) if pts else None,

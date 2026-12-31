@@ -135,7 +135,7 @@ def legible(fg, bg, need=4.5):
     if contrast(fg, bg) >= need:
         return fg
     end = "#000000" if luminance(bg) > 0.179 else "#ffffff"          # 亮度 0.179：黑字、白字一樣清楚的地方，兩邊都至少 4.58：1
-    return next((c for c in (mix(fg, end, k / 10) for k in range(1, 10)) if contrast(c, bg) >= need), end)
+    return next((c for c in (mix(fg, end, k / 25) for k in range(1, 25)) if contrast(c, bg) >= need), end)
 
 
 def readable_on(bg, prefer="#ffffff", dark="#111827"):

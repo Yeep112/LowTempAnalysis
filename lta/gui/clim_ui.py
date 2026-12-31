@@ -59,7 +59,7 @@ class ClimDialog:
         self.which_cb = ttk.Combobox(top, textvariable=self.which, state="readonly", width=28)
         self.which_cb.pack(side="left", padx=(6, 0))
         self.which_cb.bind("<<ComboboxSelected>>", lambda e: self._load_mesh())
-        self.info = tk.Label(body, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left")
+        self.info = tk.Label(body, text="", bg=T.CARD, fg=T.NOTE, font=T.font(8), anchor="w", justify="left")
         self.info.pack(fill="x", padx=pad)
         self.cv = tk.Canvas(body, width=self.w, height=self.h, bg=T.FIELD if T.DARK else "white", highlightthickness=1,
                             highlightbackground=T.BORDER, cursor="sb_h_double_arrow")

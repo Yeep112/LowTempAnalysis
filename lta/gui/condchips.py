@@ -129,7 +129,7 @@ def _hint(app, row):
     tall = Pill(row, text="", bg=T.CARD, font=T.font(9), pady=T.px(2))      # 和標籤一樣高
     tall.pack(side="right")
     tk.Label(row, text="", bg=T.CARD, font=T.font(9), padx=0).pack(side="right")      # 「只看」那兩個字的高度：Mac 上它比標籤高一點
-    lab = tk.Label(row, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left", width=1)
+    lab = tk.Label(row, text="", bg=T.CARD, fg=T.NOTE, font=T.font(8), anchor="w", justify="left", width=1)
     lab.pack(side="left", fill="x", expand=True)
     Tooltip(lab, getattr(app._filter_entry, "_lta_tip").text)
     one_line(lab, app._search_ex_text)

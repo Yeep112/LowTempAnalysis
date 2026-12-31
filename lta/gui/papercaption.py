@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from ..core import mathsafe as MS
+from ..core import mathsafe as MS, repair as RP, takenout as TO
 from ..core.measurement import plain
 from ..core.quiet import swallowed as _swallowed
 from . import paperfig as PF, papermarks as PM, papersheet as PS, panels as PN
@@ -24,7 +24,7 @@ def facts(app):
     """畫這張圖的時候才知道的：每一筆的溫度、大家都一樣的磁場和閘極、有沒有平均、扣了多少電流零點、有兩種 Ic 的時候用的是哪一種。"""
     from ..analysis2d._average import how_many
     from ..core import runfilter as RF
-    out = {"analysis": app.current[app.category].name, "T": [], "same": [], "mean": [], "zero": "", "which": 0}
+    out = {"analysis": app.current[app.category].name, "T": [], "same": [], "mean": [], "zero": "", "which": 0, "taken": {}, "fixed": 0}
     try:
         infos = [it.info for it in (app.last_items or []) if getattr(it, "info", None) is not None]
         out["T"] = sorted({float(f"{i.T_K:.3g}") for i in infos if i.T_K is not None})
@@ -33,12 +33,14 @@ def facts(app):
             out["same"] += [t for t in got if t] if len(got) == 1 else []
         out["mean"] = how_many(getattr(app.result, "text", ""))           # 真的平均了的才寫（只打開參數、沒有重掃的不算；v2.198.0）
         out["zero"], out["which"] = how_read(getattr(app.result, "text", ""))
+        out["taken"] = dict(getattr(app.fig, "_lta_taken", None) or {})            # 自己拿掉幾點、修過幾處（v2.217.0）
+        out["fixed"] = (0 if RP.PAUSED[0] else sum(RP.count(i.run_id) for i in infos)) + int(getattr(app.fig, "_lta_nfix_n", 0) or 0)
     except Exception:                                             # 名稱寫法特別的：圖說少寫一句，不要擋住圖
         _swallowed()
     return out
 
 
-ONCE = ("Ic is taken", "Ic 取", "A current offset", "The current offset", "已扣掉電流零點", "每一對各扣", "淡色的那幾段", "Pale segments", "空心的點是", "Open symbols")      # 整張圖說只寫一次的（(a)、(b) 都一樣時）
+ONCE = ("Lines connect the remaining", "The data were corrected", "手動拿掉", "原始資料手動修過", "Ic is taken", "Ic 取", "A current offset", "The current offset", "已扣掉電流零點", "每一對各扣", "淡色的那幾段", "Pale segments", "空心的點是", "Open symbols")      # 整張圖說只寫一次的（(a)、(b) 都一樣時）
 
 
 def how_read(text):
@@ -162,6 +164,8 @@ def panel(kid, n, spec, lang):
     if n == 0 and fact.get("zero"):
         v = fact["zero"]
         out.append(("每一對各扣了自己的電流零點：〔多少〕" if zh else "The current offset of each pair has been subtracted: 〔values〕") if v == "?" else f"已扣掉電流零點 {v}" if zh else f"A current offset of {v} has been subtracted")
+    if n == 0:
+        out += TO.caption(fact.get("taken"), fact.get("fixed") or 0, zh)
     if any(getattr(ln, "_lta_pale", False) and ln.get_visible() for q in g["axes"] for ln in q.lines):
         out.append("淡色的那幾段只有一邊的電流先跳一小步" if zh else "Pale segments: only one current polarity shows the small first step")
     if any(getattr(ln, "_lta_hollow", False) and ln.get_visible() for q in g["axes"] for ln in q.lines):

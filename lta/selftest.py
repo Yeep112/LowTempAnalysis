@@ -713,6 +713,14 @@ def run_analyses(db, runs, rep):
                     assert not clipped(fig), ("曲線被縱軸的範圍切掉", clipped(fig))
                     assert not nameless(fig, items), ("圖例要寫是哪一筆 run", nameless(fig, items))      # v2.174.0（使用者 2026-12-27）
                     assert not untold(fig), ("淡色、空心的點要寫是什麼", untold(fig))      # v2.216.0（使用者 2026-12-31）
+                    if res.pick and res.pick.get("points") and res.pick.get("key") in p:      # v2.217.0：線會接起來，點掉幾點一定要寫
+                        some = [str(q[2]) for q in res.pick["points"]]
+                        some = some[len(some) // 3:len(some) // 3 + 2]
+                        q = dict({k: v for k, v in p.items() if k != "_data"}, **{res.pick["key"]: ", ".join(some)})
+                        if a.compute is not None:                    # 軟體裡點掉一點就照新的設定重算
+                            q["_data"] = a.compute(items, dict(q), lambda k, n, t="": None)
+                        less = a.func(Figure(figsize=(11, 6.5)), items, q)
+                        assert sum(less.taken.values()) == len(some) or re.search("排除的點|排除：", less.text), (a.name, "點掉兩點，文字結果沒有說", some, less.taken)
                     if res.on_click is not None:
                         ax = fig.axes[0]
                         from matplotlib.backend_bases import MouseEvent
@@ -8368,6 +8376,8 @@ def old_env_state(saved=None, mark=None):
 def check_old_env_v2192():
     """v2.192.0（使用者 2026-12-29「1-5都做」）：推新版之前要先在舊環境跑過視窗測試；忘了跑，推上 pending 時每一台都會說。"""
     assert old_env_state({"part1": "a", "part2": "a"}, "a")[0] and not old_env_state({"part1": "a", "part2": "b"}, "a")[0] and "前半、後半" in old_env_state({}, "a")[1]
+    with open(os.path.join(TOOL_ROOT, "tools", "prepush.py"), encoding="utf-8") as f:      # v2.217.0：推之前那支檢查也要看，不能只靠記得
+        assert "old_env_state()" in f.read(), "tools/prepush.py 要一起看舊環境跑過沒有"
     if not _mpl_at_least(3, 6):
         return "這台就是舊環境"
     ok, say = old_env_state()
@@ -11476,6 +11486,68 @@ def check_gapless_v2216(db=None, runs=None):
     return f"刪掉九個磁場的線接起來、沒有多出點；{far[0]} 個磁場沒掃到的照舊斷開；1D {tried} 張都沒有斷在移除的點"
 
 
+def check_takenout_v2217(db, runs):
+    """v2.217.0：v2.216.0 起移除跳點之後線會接起來，圖上看不出哪裡拿掉過 → 每一張圖的文字結果、論文圖說都要寫拿掉幾點。
+    只算這張圖真的用到的那個量測值；沒有拿掉的、原始資料模式的，一個字都不能多。"""
+    from .core import spikes as SP, takenout as TO
+    from .core.registry import defaults_for, load_analyses
+    from .gui import papercaption as PC
+    from matplotlib.figure import Figure
+    assert TO.lines({}) == [] and TO.caption({}) == [] and TO.caption(None, 0, True) == [] and TO.count([1], None, used=set()) == {}
+    got = {"raw": {1: 6}, "curve": {61: 5, 62: 3}}
+    assert TO.total(got) == 14 and len(TO.lines(got)) == 2 and "run 61 的 5 點、run 62 的 3 點" in TO.lines(got)[1] and "14 data points were removed by hand" in TO.caption(got)[0]
+    assert TO.caption({"raw": {1: 1}}, 2) == ["Lines connect the remaining data; 1 data point was removed by hand", "The data were corrected by hand at 2 places"]
+    assert all(t.startswith(PC.ONCE) for zh in (False, True) for t in TO.caption(got, 2, zh)), "一張圖說只寫一次"
+    # 在算出來的線上拿掉：每一筆各幾點；平均的拆回原本那一張
+    its = [_two_ic(21, 1, 61)[0], _two_ic(22, -1, 62)[0]]
+    for page in ("二極體效應 JDE", "描出隨磁場變的 Ic"):
+        r = _run_page(page, its)
+        ids = [str(q[2]) for q in r.pick["points"]]
+        kill = [ids[k] for k in (20, 21, 45, 46, 47)] + [ids[-k] for k in (20, 21, 22)]
+        assert not r.taken and TO.count([61, 62], _run_page(page, its, tr_exclude=", ".join(kill))) == {"curve": {61: 5, 62: 3}}, (page, kill)
+    # 原始資料上的跳點：每一個 1D 功能，線變了就一定要說；沒有用到那個量測值的不能說
+    ids = runs["iv"][:2]
+    ch = _items(db, ids)[0].curve().y.name
+    keep, told = {k: {c: set(v) for c, v in q.items()} for k, q in SP.SPIKES.items()}, []
+
+    def draw(a):
+        items, p = _items(db, ids), defaults_for(a)
+        p.update({k: v for k, v in overrides(a).items() if k in p})
+        fig = Figure(figsize=(8, 6))
+        if a.compute is not None:
+            p["_data"] = a.compute(items, dict(p), lambda *q, **k: None)
+        SP.USED.clear()
+        res = a.func(fig, items, p)
+        data = [np.asarray(w, float) for ax in fig.axes for ln in ax.lines for w in ln.get_data()]
+        return TO.count(ids, res), data
+    try:
+        for a in load_analyses()["1D"]:
+            if not all(a.accepts(it.info) for it in _items(db, ids)):
+                continue
+            try:
+                none, before = draw(a)
+                for i in ids:
+                    SP.toggle(i, ch, range(300, 306), on=True)
+                some, after = draw(a)
+                SP.PAUSED[0] = True
+                paused = draw(a)[0]
+            except Exception:                                                    # 這組資料畫不出來：別的測試在看
+                continue
+            finally:
+                SP.PAUSED[0] = False
+                SP.SPIKES.clear()
+            same = len(before) == len(after) and all(x.shape == y.shape and np.array_equal(x, y, equal_nan=True) for x, y in zip(before, after))
+            assert none == {} and paused == {} and (some.get("raw") == {i: 6 for i in ids} or same and not some), (a.name, none, some, paused, same)
+            told.append(bool(some))
+    finally:
+        SP.PAUSED[0] = False
+        SP.SPIKES.clear()
+        SP.SPIKES.update(keep)
+        SP.USED.clear()
+    assert sum(told) > 20, told
+    return f"JDE、描線各 8 點都對；1D {sum(told)} 個功能會寫（{len(told) - sum(told)} 個沒有用到那個量測值，沒有寫）；圖說中英文各一句"
+
+
 def check_style_told_v2216():
     """v2.216.0（使用者 2026-12-31「為何數據點部分是淺色的」）：圖上有一段一段的淡色、空心、細線，圖例一定要寫是什麼。每一種都畫出來看，拿掉圖例的說明要抓得到。"""
     from .analysis2d import ic_overlay as O, ic_trace as T
@@ -12264,8 +12336,10 @@ def check_puzzle_v2197():
         zh = PC.draft([([], kids[1], S.specs[1], [])], "zh")
         assert zh == "電壓 V 對電流 I，T = 1.6、1.8 K、By = −0.5 mT。" and PC.blanks(en) == 2 and PC.blanks(zh) == 0, zh
         for k in (1, 3):                                          # 用哪一種 Ic、扣了多少電流零點：整張只寫一次（v2.211.0）
-            kids[k].facts = {"T": [1.6], "same": [], "mean": [], "which": 1, "zero": "+3 μA"}
+            kids[k].facts = {"T": [1.6], "same": [], "mean": [], "which": 1, "zero": "+3 μA", "taken": {"curve": {61: 5, 62: 3}}, "fixed": 1}
         both = [PC.draft([(["(a)"], kids[1], S.specs[1], []), (["(b)"], kids[3], S.specs[3], [])], w) for w in ("en", "zh")]
+        assert both[0].count("Lines connect the remaining data; 8 data points were removed by hand.") == 1 and both[0].count("corrected by hand at 1 place.") == 1, both[0]
+        assert both[1].count("手動拿掉 8 點，線直接接到下一個有的點") == 1 and both[1].count("原始資料手動修過 1 處") == 1, both[1]      # v2.217.0：兩格都一樣，只寫一次
         assert [both[0].count(w) for w in ("Ic is taken at the first small step", "A current offset of +3 μA has been subtracted", "(b) ")] == [1, 1, 1] and both[1].count("Ic 取最先離開零電壓的地方") == both[1].count("已扣掉電流零點 +3 μA") == 1, both
         # -------- 有正有負的色圖：自動用紅藍、0 在中間；只有一邊、自己選過的照舊；以前存的（""）不變
         M = kids[2]
@@ -18409,6 +18483,80 @@ def check_days_v2216():
     return f"{len(got)} 塊、48 個月的格子、一段日子和清單一致；{k // 2} 種配色的小字最淡 {low:.2f}：1"
 
 
+def words_too_faint(root, need=4.5):
+    """視窗裡看得到的字和它的底色，不到 need：1 的 → [(對比, 字)…]（v2.217.0）。刻意變淡的（T.FAINT、T.BORDER：不能用、停用）、底下是圖片的不算。"""
+    from .gui import theme as T
+    from .gui.colors import contrast, to_hex
+    dim, out = {T.FAINT.lower(), T.BORDER.lower()}, []
+
+    def hexa(w, c):
+        return to_hex([v >> 8 for v in w.winfo_rgb(c)])
+
+    def look(w):
+        for c in w.winfo_children():
+            try:
+                kind = c.widgetName
+                if not c.winfo_viewable() or kind == "toplevel":
+                    continue
+                if kind == "label" and str(c.cget("text")).strip() and not str(c.cget("image")):
+                    fg, bg, t = hexa(c, c.cget("fg")), hexa(c, c.cget("bg")), str(c.cget("text")).strip()
+                    if fg not in dim and 1.02 < contrast(fg, bg) < need:           # 1.0 = 字和底同一個顏色：正在淡入的動態島，還沒要給人看
+                        out.append((round(contrast(fg, bg), 2), t[:20]))
+                elif kind == "canvas":
+                    for i in c.find_all():
+                        if c.type(i) != "text" or not str(c.itemcget(i, "text")).strip():
+                            continue
+                        x0, y0, x1, y1 = c.bbox(i)
+                        at = ((x0 + x1) / 2, (y0 + y1) / 2) * 2
+                        under = [j for j in c.find_overlapping(*at) if j < i and c.type(j) in ("polygon", "rectangle", "image")]
+                        if under and (c.type(under[-1]) == "image" or not c.itemcget(under[-1], "fill")):
+                            continue
+                        fg, bg = hexa(c, c.itemcget(i, "fill")), hexa(c, c.itemcget(under[-1], "fill") if under else c.cget("bg"))
+                        if fg not in dim and 1.02 < contrast(fg, bg) < need:
+                            out.append((round(contrast(fg, bg), 2), str(c.itemcget(i, "text"))[:20]))
+            except tk_error():                                                  # 剛好被換掉的元件
+                continue
+            look(c)
+    look(root)
+    return sorted(out)
+
+
+def tk_error():
+    import tkinter
+    return tkinter.TclError
+
+
+def check_greys_v2217():
+    """v2.217.0：說明用的灰字、狀態的綠橘紅、主色的字，在每一種配色的每一種底上都有 4.5：1（以前淡灰只有 2.6、綠色 2.8；docs/上線檢查.md 第 14 項）。"""
+    from .gui import colors as CL, theme as T
+    keep = {n: getattr(T, n) for n in dir(T) if n.isupper()}
+    old = {n: dict(keep.pop(n)) for n in ("ACCENTS", "MODE_COLORS", "PLOT_DARK")}
+    low, n, order = 99.0, 0, []
+    try:
+        for cfg in [{}, {"bg_three": False}] + [{"theme_base": v} for v in CL.SWATCHES.values()] + [{"theme_preset": k} for k in CL.THEME_PRESETS] + [{"theme_base": CL.LOOK_DARK, "bg_three": False}]:
+            T.apply_theme(cfg)
+            face = [getattr(T, s) for s in ("CARD", "BG", "SUBTLE", "CHIP", "TEXT_BG", "FIELD")]
+            pairs = [(getattr(T, k), s, k) for k in ("TEXT", "MUTED", "SUCCESS", "WARNING", "ERROR") for s in face]
+            pairs += [(T.NOTE, s, "NOTE") for s in (T.CARD, T.FIELD)] + [(T.HEADER_MUTED, s, "HEADER_MUTED") for s in (T.HEADER, T.HEADER_2)]
+            pairs += [(a["text"], s, "主色的字") for a in T.ACCENTS.values() for s in (a["soft"], T.CARD)]
+            bad = [(k, round(CL.contrast(f, s), 2)) for f, s, k in pairs if CL.contrast(f, s) < 4.5]
+            assert not bad, (cfg, bad)
+            low, n = min(low, min(CL.contrast(f, s) for f, s, _k in pairs)), n + 1
+            order.append(CL.contrast(T.FAINT, T.CARD) < CL.contrast(T.NOTE, T.CARD) <= CL.contrast(T.TEXT, T.CARD))
+            assert len({T.SUCCESS, T.WARNING, T.ERROR}) == 3
+        assert all(order), "三種灰還要分得出輕重"
+        T.apply_theme({})
+        first = (T.SUCCESS, T.MUTED)
+        T.apply_theme({"theme_base": CL.LOOK_DARK})
+        T.apply_theme({})
+        assert (T.SUCCESS, T.MUTED) == first, "換來換去不能越調越深"
+    finally:
+        for k, v in old.items():
+            getattr(T, k).update(v)
+        vars(T).update(keep)
+    return f"{n} 種配色，最淡的 {low:.2f}：1"
+
+
 def check_devices():
     """一個資料庫好幾個樣品（v2.166.0）：共用接點的算同一個樣品；數值（V_0.1、I_1e-9）不能當成接點。"""
     from .core import devices as DV
@@ -20145,6 +20293,7 @@ def run_gui_parts(rep, timeout=60):
                     pic = lambda x: getattr(x, "image", None) is not None or any(pic(c) for c in x.winfo_children())      # noqa: E731
                     pump(lambda: pic(f), "最新一筆的小圖")
                 host.destroy()
+            assert not words_too_faint(root), ("起始頁有看不清楚的字（v2.217.0）", words_too_faint(root)[:8])
             # ④ 還沒有圖：灰色圖框（照上次的排法）；算好就換成真的圖
             assert app._open_card is not None and app._crumb.winfo_manager() == "", "還沒有圖：不寫位置"
             jde, trace = (next(a for a in app.analyses["2D"] if a.name == n) for n in (D.NAME, IT.NAME))
@@ -20220,6 +20369,7 @@ def run_gui_parts(rep, timeout=60):
             app.features.select(D.NAME)
             drawn()
             assert not app._cond_pills and app._pair_bar.winfo_manager() and app._tree_frame.winfo_y() == y0, ("JDE 自己有溫度那一列：不重複，清單不跳", len(app._cond_pills), app._pair_bar.winfo_manager(), y0, app._tree_frame.winfo_y(), [(w.winfo_class(), w.winfo_reqheight()) for w in app._cond_row.winfo_children()])
+            assert not words_too_faint(root), ("JDE 頁有看不清楚的字（v2.217.0）", words_too_faint(root)[:8])
             CB.go(app, next(d for d in CB.groups(app)[1][1] if not d["dim"]))
             drawn()
             assert app.current["2D"].name != D.NAME
@@ -25051,6 +25201,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             _xm = lambda: [ln_ for a_ in app.fig.axes for ln_ in a_.get_lines() if getattr(ln_, "lta_spike_mark", False)]      # noqa: E731
             assert not _xm(), "v2.204.0（使用者 2026-12-30）：拿掉之後不畫紅 ×"
+            from .gui import papercaption as _PCt
+            assert "手動拿掉原始資料的 1 點" in app.result.text and _PCt.facts(app)["taken"] == {"raw": {_rid: 1}}, ("線接起來了，文字一定要寫（v2.217.0）", app.result.text[-300:])
             app.show_removed(True)
             _plot_done()
             assert _xm() and all(ln_.get_visible() for ln_ in _xm()), "打開「標出拿掉的點」才畫"
@@ -25064,6 +25216,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.undo()
             _plot_done()
             assert _SPK.count(_rid) == 0, "Ctrl+Z 要放回"
+            assert "手動拿掉" not in app.result.text, app.result.text[-300:]
             _ax, _rid, _ch, _xs, _ys, _ix = _erof(app.fig)[0]
             (_bx0, _by0), (_bx1, _by1) = (_ax.transData.transform((_xs[_k], np.nanmin(_ys))),
                                           _ax.transData.transform((_xs[_k + 3], np.nanmax(_ys))))
@@ -27733,6 +27886,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("FET 電流零點的按鈕、閘極色圖量程滿了、正負對折的中心寫 ±（已知答案；v2.213.0）", check_small_three_v2213)
     rep.check("介面：每一行差不多長、「只看」那一列、陰影、大小卡、灰色圖框的尺寸（v2.216.0）", check_ui_parts_v2216)
     rep.check("清單照日期分段、月曆：連著的同一天、今天昨天、跨過半夜、選一段日子（v2.216.0）", check_days_v2216)
+    rep.check("說明用的灰字、狀態的顏色：每一種配色都看得清楚（v2.217.0）", check_greys_v2217)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)
@@ -27745,6 +27899,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)
     rep.check("圖上的字換成英文：每個功能每一句都有（v2.191.0）", lambda: check_figtext_v2191(db, runs))
     rep.check("移除跳點之後線要接起來（v2.216.0）", lambda: check_gapless_v2216(db, runs))
+    rep.check("手動拿掉幾點要寫在文字結果、論文圖說（v2.217.0）", lambda: check_takenout_v2217(db, runs))
     rep.check("這一版的數字和上一版比過（v2.191.0）", lambda: check_numbers_v2191(db, runs))
     rep.check("視窗測試先在量測電腦那種舊環境跑過（v2.192.0）", check_old_env_v2192)
     rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)

@@ -301,7 +301,7 @@ class FitPlotWindow:
             e = ttk.Entry(r, textvariable=var, width=36)
             e.pack(side="left", fill="x", expand=True)
         e.focus_set()
-        tk.Label(w, text="−20:10:20（起點:間距:終點）、−20:10（自動補滿）或 −20, 0, 20", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=pad)
+        tk.Label(w, text="−20:10:20（起點:間距:終點）、−20:10（自動補滿）或 −20, 0, 20", bg=T.CARD, fg=T.NOTE, font=T.font(8)).pack(anchor="w", padx=pad)
         tk.Label(w, textvariable=err, bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", wraplength=T.px(360)).pack(anchor="w", padx=pad)
 
         def ok(_e=None):

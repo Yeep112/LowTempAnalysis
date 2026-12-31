@@ -335,7 +335,7 @@ class SheetWindow(Mouse, PU.Editor):
             k = self.index(m["on"]) if m["on"] else None
             lab = tk.Label(f, text=PM.name_of(m), bg=bg, fg=T.TEXT, font=T.font(10), anchor="w")
             lab.pack(side="left", padx=T.px(6), pady=T.px(2))
-            at = tk.Label(f, text=f"跟著 {PS.title_of(self.spec['cells'][k])}" if k is not None else "整張", bg=bg, fg=T.FAINT, font=T.font(9))
+            at = tk.Label(f, text=f"跟著 {PS.title_of(self.spec['cells'][k])}" if k is not None else "整張", bg=bg, fg=T.MUTED, font=T.font(9))
             at.pack(side="right", padx=T.px(6))
             for w in (f, lab, at):
                 w.bind("<Button-1>", lambda e, i=m["id"]: self.select(("mark", i)))
@@ -601,7 +601,7 @@ class SheetWindow(Mouse, PU.Editor):
 
     # -------- 圖說
     def _words_tab(self, b):
-        self._head(b, "圖說的草稿", "照圖上真的有的寫：軸、溫度、磁場、比例尺、軸有沒有打斷。不寫物理結論")
+        self._head(b, "圖說的草稿", "照圖上真的有的寫：軸、溫度、磁場、比例尺、軸有沒有打斷、自己拿掉過幾點。不寫物理結論")
         f = self._row(b)
         v = tk.StringVar(self.win)
         for text, val in (("英文", "en"), ("中文", "zh")):

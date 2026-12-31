@@ -1216,7 +1216,7 @@ def ic_edges(fig, items, p):
         marks.append("① 描邊")
     if any(q_ for q_ in periods.values()):
         marks.append("③ 週期")
-    return Result(text="\n".join(head + lines), cards=cards[:4], doubt=doubt, export=export, actions=actions, file_cards=file_cards,
+    return Result(text="\n".join(head + lines), cards=cards[:4], doubt=doubt, export=export, actions=actions, file_cards=file_cards, taken={rid: n_exc},
                   step_marks=marks,
                   pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點", box=True,
                             move=lambda pid, yv, f_=fs: _fix_change(pid, yv * f_), moved=lambda pid: ("fix", pid)) if pick_pts else None,

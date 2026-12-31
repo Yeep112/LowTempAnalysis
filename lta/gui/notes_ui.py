@@ -87,7 +87,7 @@ class NotesDialog:
                  bg=T.CARD, fg=T.MUTED, font=T.font(8), anchor="w", justify="left",
                  wraplength=T.px(600)).pack(fill="x", padx=14, pady=(0, 8))
         if not notes:
-            tk.Label(body, text="還沒有筆記。", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(anchor="w", padx=14)
+            tk.Label(body, text="還沒有筆記。", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(anchor="w", padx=14)
         for n in reversed(notes):
             ai = n.get("author") == "AI"
             bg = T.ACCENTS["2D"]["soft"] if ai else T.SUBTLE

@@ -170,7 +170,7 @@ class Blank:
 
     def __init__(self, entry, var, text):
         self.entry, self.var, self.full, self.here = entry, var, text, False
-        self.lab = tk.Label(entry, text="", bg=T.FIELD, fg=T.FAINT, font=T.font(9), bd=0, padx=0, pady=0, cursor="xterm", anchor="w")
+        self.lab = tk.Label(entry, text="", bg=T.FIELD, fg=T.NOTE, font=T.font(9), bd=0, padx=0, pady=0, cursor="xterm", anchor="w")
         self.lab._lta_plain = True
         self.lab.bind("<Button-1>", lambda e: (entry.focus_set(), entry.icursor("end"), "break")[-1])
         self.lab.bind("<Button-3>", lambda e: entry.event_generate("<Button-3>", x=e.x, y=e.y, rootx=e.x_root, rooty=e.y_root))

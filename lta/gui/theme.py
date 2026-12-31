@@ -15,7 +15,8 @@ HEADER_TEXT = "#1f2937"
 HEADER_MUTED = "#6b7280"
 TEXT = "#1f2937"
 MUTED = "#6b7280"
-FAINT = "#9ca3af"
+FAINT = "#9ca3af"          # 刻意變淡的：不能用、停用、找不到檔案（字看不清楚沒關係）
+NOTE = "#6b7280"           # 說明用的小字：比 MUTED 淡一點，在卡片、輸入框上都有 4.5：1（v2.217.0；以前用 FAINT，只有 2.6：1，投影時看不清楚）
 HOVER = "#f3f6fc"
 STRIPE = "#f8fafd"
 SUBTLE = "#f8fafc"       # 樣式列等淡底
@@ -30,6 +31,7 @@ GOLD_INK = "#2b2008"
 SUCCESS = "#16a34a"
 WARNING = "#d97706"
 ERROR = "#dc2626"
+_STATUS = dict(SUCCESS=SUCCESS, WARNING=WARNING, ERROR=ERROR)      # 換配色時從這裡重新調（apply_theme）
 
 # 1D / 2D 各一個主色，切換分頁時整個介面跟著換色
 ACCENTS = {
@@ -189,7 +191,7 @@ def _only_accent(style, accent):
     樣式只要改一個顏色，Tk 本來會對視窗裡每一個元件（一千多個，看不到的也算）送 <<ThemeChanged>>，每一個都重新算大小、整個視窗再排一次。
     字、間距、大小一樣，只有顏色不同，不用重排。第一次、換配色、換縮放、開關外觀效果：照 Tk 原本的做。"""
     tk_ = style.tk
-    rest = (PX, CARD, BG, BORDER, TEXT, MUTED, FAINT, HEADER, HEADER_2, HEADER_TEXT, FIELD, SUBTLE, ERROR, fx_on(), font(10))
+    rest = (PX, CARD, BG, BORDER, TEXT, MUTED, FAINT, NOTE, HEADER, HEADER_2, HEADER_TEXT, FIELD, SUBTLE, ERROR, fx_on(), font(10))
     was = _LOOK.get(tk_)
     _LOOK[tk_] = (rest, accent)
     try:
@@ -244,7 +246,7 @@ def setup_ttk(style, accent):
     style.map("TEntry", bordercolor=[("focus", a["main"])], lightcolor=[("focus", a["main"])])
     style.configure("Bad.TEntry", fieldbackground="#fde8e8", foreground=TEXT, bordercolor=ERROR, lightcolor=ERROR,
                     darkcolor=ERROR, padding=(6, 4))         # 參數格式不對時標紅
-    style.configure("Auto.TEntry", fieldbackground=FIELD, foreground=FAINT, insertcolor=TEXT, bordercolor=BORDER,
+    style.configure("Auto.TEntry", fieldbackground=FIELD, foreground=NOTE, insertcolor=TEXT, bordercolor=BORDER,
                     lightcolor=BORDER, darkcolor=BORDER, padding=(6, 4))   # 自動算出來的值（灰字，可以直接改）
     style.map("Auto.TEntry", bordercolor=[("focus", a["main"])], lightcolor=[("focus", a["main"])])
     style.configure("Find.TEntry", fieldbackground=FIELD, foreground=MUTED, bordercolor=BORDER,
@@ -497,9 +499,18 @@ def apply_theme(cfg):
         # 以前的樣式列淡底、小標籤底、文字結果底、清單斑馬紋、滑鼠移上去各是一種很接近的灰，看起來雜。
         for k in ("STRIPE", "SUBTLE", "CHIP", "TEXT_BG", "HOVER"):
             g[k] = g["BG"]
+    from .colors import legible
+    g.update(_STATUS)
+    for s in ("CARD", "BG", "SUBTLE", "CHIP", "TEXT_BG", "FIELD"):       # 灰色、狀態的字在哪一種底上都要 4.5：1（v2.217.0；綠色的「✓ 已載入」以前只有 2.8）
+        for k in ("MUTED", *_STATUS):
+            g[k] = legible(g[k], g[s])
+    g["NOTE"] = legible(legible(g["FAINT"], g["CARD"]), g["FIELD"])
+    g["HEADER_MUTED"] = legible(legible(g["HEADER_MUTED"], g["HEADER"]), g["HEADER_2"])
     DARK = t["dark"]
     ACCENTS["1D"] = t["ACCENTS"]["1D"]
     ACCENTS["2D"] = t["ACCENTS"]["2D"]
+    for a in (ACCENTS["1D"], ACCENTS["2D"]):
+        a["text"] = legible(legible(a["text"], a["soft"]), g["CARD"])
     k = "text" if DARK else "dark"                      # v2.134.0：深色版面的清單字用亮的（以前暗紫字在深藍底上看不清楚）
     MODE_COLORS["2D"], MODE_COLORS["current_bias"] = ACCENTS["2D"][k], ACCENTS["1D"][k]
     MODE_COLORS.update(dict(voltage_bias="#34d399", transfer="#fbbf24", generic="#b6bfcd") if DARK else

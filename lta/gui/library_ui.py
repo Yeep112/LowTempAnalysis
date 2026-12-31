@@ -165,7 +165,7 @@ class LibraryWindow:
         cb = ttk.Combobox(top, textvariable=self.kind, state="readonly", width=10,
                           values=("全部", "圖", "CSV", "互動 HTML", "結果檔", "筆記"))
         cb.pack(side="left", padx=(6, 0))
-        self.count = tk.Label(top, text="", bg=T.CARD, fg=T.FAINT, font=T.font(9))
+        self.count = tk.Label(top, text="", bg=T.CARD, fg=T.NOTE, font=T.font(9))
         self.count.pack(side="left", padx=8)
         self.tree = ttk.Treeview(f1, columns=("kind", "t", "folder"), show="tree headings", height=14)
         self.tree.heading("#0", text="檔名")

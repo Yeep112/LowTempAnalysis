@@ -1005,7 +1005,7 @@ class RunsMixin:
                     ex.pack(fill="x", after=self._search_row)
             else:
                 ex._lta_open = False
-                ex.configure(fg=T.FAINT)
+                ex.configure(fg=T.NOTE)
                 one_line(ex, self._search_ex_text)
                 if ex.winfo_manager():
                     ex.pack_forget()

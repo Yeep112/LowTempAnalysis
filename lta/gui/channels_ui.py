@@ -56,7 +56,7 @@ class ChannelDialog:
         g.pack(fill="x", padx=12)
         heads = ("欄位（資料庫裡的名稱）", "單位", "最小 ~ 最大", "筆數", "這一欄是什麼", "資料的單位", "再乘以")
         for k, h in enumerate(heads):
-            tk.Label(g, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=k, sticky="w", padx=(0, 8))
+            tk.Label(g, text=h, bg=T.CARD, fg=T.NOTE, font=T.font(8)).grid(row=0, column=k, sticky="w", padx=(0, 8))
         self.rows = {}
         for i, c in enumerate(self.channels, start=1):
             ok = C.known(c["name"], c["unit"], c["applied"])
