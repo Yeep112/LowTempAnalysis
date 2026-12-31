@@ -2569,9 +2569,14 @@ def check_tidy_legends():
     fig = Figure(figsize=(3.7, 5), dpi=100)                              # 上下疊很多張、名稱比圖高 → 只留一個
     cv = FigureCanvasAgg(fig)
     axs = fig.subplots(6, 1)
-    for a in axs:
-        a.set_ylabel("a long axis name (unit)")
-    assert C.tidy_ylabels(fig, cv.get_renderer()) == 5 and [a.yaxis.label.get_visible() for a in axs].count(True) == 1
+    for k, a in enumerate(axs):
+        a.set_ylabel("a long axis name (unit)", color=f"C{k}")
+    from matplotlib import rcParams
+    for _ in range(2):                                                     # 重新排版好幾次也一樣
+        assert C.tidy_ylabels(fig, cv.get_renderer()) == 5 and [a.yaxis.label.get_visible() for a in axs].count(True) == 1
+        assert next(a.yaxis.label.get_color() for a in axs if a.yaxis.label.get_visible()) == rcParams["axes.labelcolor"], "代表的那個用軸名的顏色：深色版面也看得到"
+    fig.set_size_inches(3.7, 30)                                           # v2.218.0：變大之後放得下 → 全部放回去，顏色也是原本的
+    assert C.tidy_ylabels(fig, cv.get_renderer()) == 0 and [(a.yaxis.label.get_visible(), a.yaxis.label.get_color()) for a in axs] == [(True, f"C{k}") for k in range(6)]
     fig = Figure(figsize=(6, 9), dpi=100)
     cv = FigureCanvasAgg(fig)
     for a in fig.subplots(3, 1):
@@ -18671,6 +18676,18 @@ def check_dark_marks():
                 if t.get_text() and (contrast(hexa(t.get_color()), bg) < DF.NEED if box is None else DF._is_light(box.get_facecolor()) and DF._is_light(t.get_color())):
                     out.append(f"字 {t.get_text()[:12]}")
         return out
+
+    def faint(fig, page):
+        """軸的名字、刻度、標題看不清楚的（v2.218.0）→ [(哪裡, 對比)]。"""
+        out = []
+        for ax in fig.axes:
+            if not ax.get_visible() or getattr(ax, "name", "") == "3d" or not ax.axison:
+                continue
+            ticks = [t for axis in (ax.xaxis, ax.yaxis) for t in axis.get_ticklabels()]
+            for t in [ax.title, ax.xaxis.label, ax.yaxis.label, *ticks]:
+                if t.get_visible() and t.get_text().strip() and contrast(hexa(t.get_color()), page) < 4.45:
+                    out.append((t.get_text()[:16], round(contrast(hexa(t.get_color()), page), 1)))
+        return out
     d, was = TMP.mkdtemp("lta_dark_"), T.DARK
     n = fixed = 0
     before = set()
@@ -18706,9 +18723,12 @@ def check_dark_marks():
                     fixed += DF.darken(fig, [it.color for it in items])
                     lit = [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines]
                     assert not poor(fig), (a.name, poor(fig))
+                    fig.canvas.draw()
+                    assert not faint(fig, bg), (a.name, "深色版面：軸的字看不清楚", faint(fig, bg)[:4])
                     assert DF.darken(fig, [it.color for it in items]) == 0, (a.name, "第二次不該再改（會一直重畫）")
                     with DF.light_export(fig):
                         assert [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines] == raw, (a.name, "存圖要用原本的顏色")
+                        assert not faint(fig, "#ffffff"), (a.name, "存出來的白底圖：軸的字看不清楚", faint(fig, "#ffffff")[:4])
                         assert DF.darken(fig) == 0, "存圖途中不要又調亮"
                     assert [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines] == lit, (a.name, "存完要換回來")
             fig = Figure()

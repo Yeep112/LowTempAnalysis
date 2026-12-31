@@ -24,10 +24,11 @@ def _same(c, ref, tol=0.02):
 
 
 NEED = 2.5            # 和底色的對比低於這個就看不清楚（資料用的色盤都在這之上，不會被改）
+WORDS = 4.5           # 字要更清楚（v2.218.0）：軸的名字、刻度跟著曲線的顏色時，藍色在深底上只有 3.1：1
 _NEW = {}
 
 
-def _visible(c, bg):
+def _visible(c, bg, need=NEED):
     """看不清楚的顏色 → 調亮的（同一個色相，黑、灰 → 亮灰；透明度照舊）；看得清楚的、透明的、和底色一樣的（空心的點）→ None。"""
     from .colors import _from_hls, _hls, contrast
     try:
@@ -37,21 +38,21 @@ def _visible(c, bg):
     if r[3] < 0.05:
         return None
     h = to_hex(r[:3])
-    if (h, bg) not in _NEW:
+    if (h, bg, need) not in _NEW:
         new = None
-        if contrast(h, bg) < NEED and not _same(h, bg):
+        if contrast(h, bg) < need and not _same(h, bg):
             hue, li, sat = _hls(h)
             new = T.PLOT_DARK["label"]
             if sat >= 0.15 and li > 0.04:
                 while li < 0.95:
                     li += 0.04
                     new = _from_hls(hue, li, sat)
-                    if contrast(new, bg) >= 4.0:
+                    if contrast(new, bg) >= max(4.0, need):
                         break
         if len(_NEW) > 500:
             _NEW.clear()
-        _NEW[(h, bg)] = new
-    new = _NEW[(h, bg)]
+        _NEW[(h, bg, need)] = new
+    new = _NEW[(h, bg, need)]
     return None if new is None else to_rgba(new, r[3])
 
 
@@ -60,6 +61,20 @@ def _white(c):
         return min(to_rgba(c)[:3]) > 0.995 and to_rgba(c)[3] > 0.5
     except (ValueError, TypeError):
         return False
+
+
+class _TickWords:
+    """一個軸的刻度數字，當成一個可以換顏色的東西（刻度的短線、框線不動）。"""
+
+    def __init__(self, axis):
+        self.axis = axis
+
+    def get_color(self):
+        kw = getattr(self.axis, "_major_tick_kw", {})
+        return kw.get("labelcolor") or next((t.get_color() for t in self.axis.get_ticklabels()), "none")
+
+    def set_color(self, c):
+        self.axis.set_tick_params(which="both", labelcolor=c)
 
 
 def _on_map(ax):
@@ -140,8 +155,8 @@ def darken(fig, keep=()):
         if box is not None and to_rgba(box.get_facecolor())[3] > 0.4 and _is_light(box.get_facecolor()):
             if _is_light(t.get_color()):
                 put(log, box, "get_facecolor", "set_facecolor", to_rgba(T.mix_color(bg, "#ffffff", 0.12), 0.94))
-        elif not on_map and _visible(t.get_color(), bg) is not None:
-            put(log, t, "get_color", "set_color", _visible(t.get_color(), bg))
+        elif not on_map and _visible(t.get_color(), bg, WORDS) is not None:                    # 字一定要看得到：和自己設的曲線同色的軸名也調，曲線不動
+            put(log, t, "get_color", "set_color", _visible(t.get_color(), bg, WORDS))
         if getattr(t, "arrow_patch", None) is not None and not on_map:
             for g, st in (("get_edgecolor", "set_edgecolor"), ("get_facecolor", "set_facecolor")):
                 new = _visible(getattr(t.arrow_patch, g)(), bg)
@@ -165,6 +180,14 @@ def darken(fig, keep=()):
                     any_(log, a)
             for t in ax.texts:
                 text(log, t, on_map)
+            for t in (ax.title, ax._left_title, ax._right_title, ax.xaxis.label, ax.yaxis.label):      # 這些在圖的外面，底色是頁面的
+                if t.get_text().strip():
+                    text(log, t)
+            for axis in (ax.xaxis, ax.yaxis):
+                words = _TickWords(axis)
+                new = _visible(words.get_color(), bg, WORDS)
+                if new is not None:
+                    put(log, words, "get_color", "set_color", new)
             leg = ax.get_legend()
             if leg is not None and not (leg.get_frame_on() and _is_light(leg.get_frame().get_facecolor())):
                 for a in getattr(leg, "legend_handles", None) or getattr(leg, "legendHandles", None) or []:
@@ -214,6 +237,15 @@ def light_export(fig, force=False):
                 setc(t, "get_color", "set_color", L["title"])
         except Exception:
             _swallowed()
+
+    def on_white(t):                                     # 跟著曲線顏色的軸名、刻度：白底上看得清楚為止（和淺色版面的 common.word_ink 一樣）
+        from .colors import legible
+        try:
+            c = to_hex(t.get_color())
+            if legible(c, "#ffffff") != c:
+                setc(t, "get_color", "set_color", legible(c, "#ffffff"))
+        except (ValueError, TypeError):
+            pass
     try:
         setc(fig.patch, "get_facecolor", "set_facecolor", L["bg"])
         for t in fig.texts:
@@ -228,6 +260,10 @@ def light_export(fig, force=False):
                     setc(sp, "get_edgecolor", "set_edgecolor", L["edge"])
             for axis in [ax.xaxis, ax.yaxis] + ([ax.zaxis] if hasattr(ax, "zaxis") else []):
                 text_dark(axis.label)
+                on_white(axis.label)
+                words = _TickWords(axis)
+                text_dark(words)
+                on_white(words)
                 for tl in axis.get_ticklabels():
                     text_dark(tl)
                 for tk_ in axis.get_ticklines():
@@ -243,6 +279,7 @@ def light_export(fig, force=False):
             for t in (ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None)):
                 if t is not None:
                     text_dark(t)
+                    on_white(t)
             for t in ax.texts:
                 text_dark(t)
             leg = ax.get_legend()

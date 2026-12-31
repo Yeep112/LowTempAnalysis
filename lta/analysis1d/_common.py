@@ -839,7 +839,13 @@ def settle_legends(fig):
 
 def tidy_ylabels(fig, renderer):
     """上下疊了很多張、每張的 Y 軸名稱一樣又比那張圖還高：名稱會一個疊一個 → 只留中間那張的（v2.144.0）。左、右軸分開算。回傳收起幾個。"""
+    from matplotlib import rcParams
     H, groups, n = float(fig.bbox.height), {}, 0
+    for ax in fig.axes:                                                      # 上次收起來的先放回去：視窗變大、換了排法，可能就放得下了（v2.218.0：以前一收就不見了）
+        was = ax.yaxis.label.__dict__.pop("_lta_tidied", None)
+        if was is not None:
+            ax.yaxis.label.set_visible(True)
+            ax.yaxis.label.set_color(was)
     for ax in fig.axes:
         sp = _spec(ax)
         t = ax.yaxis.label
@@ -852,8 +858,9 @@ def tidy_ylabels(fig, renderer):
         if len(rows) < 3 or max(r[2].yaxis.label.get_window_extent(renderer).height for r in rows) <= 0.95 * min(r[1] for r in rows):
             continue
         for k, (_y, _h, ax) in enumerate(rows):
+            ax.yaxis.label._lta_tidied = ax.yaxis.label.get_color()
             if k == len(rows) // 2:
-                ax.yaxis.label.set_color("0.2")                              # 代表每一張：不用某一筆的顏色
+                ax.yaxis.label.set_color(rcParams["axes.labelcolor"])        # 代表每一張：不用某一筆的顏色（深色版面要跟著變亮，以前固定深灰，看不見）
             else:
                 ax.yaxis.label.set_visible(False)
                 n += 1
