@@ -594,7 +594,8 @@ class DbMixin:
         return info
 
     def select_run_ids(self, ids):
-        """切到這幾筆 run 的量測方式、種類並選取（篩選把它藏起來時先回到全部）。"""
+        """切到這幾筆 run 的量測方式、種類並選取（篩選把它藏起來時先回到全部）。分成好幾筆量的（beside.Runs）整組選。"""
+        ids = list(dict.fromkeys(j for i in ids for j in getattr(i, "ids", (i,))))
         infos = [self.db.info(r) for r in ids]
         first = infos[0]
         self.probe_bar.select(first.probe)

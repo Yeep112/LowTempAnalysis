@@ -13,6 +13,7 @@ import re
 import numpy as np
 
 from ..core import measurement as M
+from ..core import beside as BS
 from ..core import bulkline as BL
 from ..core import evenout as EO
 from ..core import fridgelog as FL
@@ -539,6 +540,16 @@ def same_setup(r, info, loose=False):
     return (axis(r) == axis(info) or None in (axis(r), axis(info))) and same_way(getattr(r, "exp_name", ""), getattr(info, "exp_name", ""), loose)
 
 
+def picked(app):
+    """選的那幾筆；分成好幾筆量的當成一筆（core/beside，v2.219.0）。"""
+    return BS.listed(app._selected_infos())
+
+
+def every(app):
+    """清單上的每一筆；分成好幾筆量的當成一筆。選起來的時候（select_run_ids）會整組選。"""
+    return BS.listed(app.all_runs)
+
+
 def scan_up(info):
     """清單記得的路徑 → 磁場往上掃 True、往下掃 False；來回掃、不知道 → None。"""
     for name, r in (getattr(info, "ranges", None) or {}).items():
@@ -612,8 +623,8 @@ def other_way(info, runs, far=40):
 
 def add_other_way(app):
     """圖上方的一鍵：往另一邊掃的那一對（只有一種電流就那一張）也選起來，比往上、往下掃的中心差多少（磁滯）。"""
-    infos = app._selected_infos()
-    more = other_way(infos[0], app.all_runs) if infos else ()
+    infos = picked(app)
+    more = other_way(infos[0], every(app)) if infos else ()
     if not more:
         app.status("沒有找到磁場往另一邊掃的：要同一組接點、同一個溫度、同一段磁場", "info")
         return
@@ -622,18 +633,18 @@ def add_other_way(app):
     app.status(f"加上磁場往另一邊掃的 run {'、'.join(map(str, more))}：文字結果最上面是往上、往下各自的中心", "ok")
 
 
-add_other_way.offer = lambda app, text: text if app._selected_infos() and other_way(app._selected_infos()[0], app.all_runs) else None
+add_other_way.offer = lambda app, text: text if picked(app) and other_way(picked(app)[0], every(app)) else None
 
 
 def open_pair(app):
     """色圖上方的一鍵：選好正、負兩張，切到這個功能。選了好幾個溫度的，每一張都找它的另一邊（v2.167.0）。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     if not infos:
         return
     want = {i.run_id for i in infos}
     lone = []
     for i in infos:
-        other = find_partner(i, app.all_runs)
+        other = find_partner(i, every(app))
         if other is not None:
             want.add(other)
         elif (_scan(i) or (0,))[0] != 0:
@@ -660,10 +671,10 @@ def unpaired(infos):
 
 def _missing(app):
     """沒有配成對的那幾張，清單裡找得到的另一邊 → ({run: 另一邊的 run}, [找不到的 info…])。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     picked, add, none = {i.run_id for i in infos}, {}, []
     for i in unpaired(infos):
-        other = find_partner(i, [r for r in app.all_runs if r.run_id == i.run_id or r.run_id not in picked and r.run_id not in add.values()])
+        other = find_partner(i, [r for r in every(app) if r.run_id == i.run_id or r.run_id not in picked and r.run_id not in add.values()])
         if other is None:
             none.append(i)
         else:
@@ -693,7 +704,7 @@ def add_missing(app):
     """「補上缺的另一邊」（v2.205.0）：只幫沒有配成對的那幾張找同一個溫度、電流往另一邊掃的，已經成對的不動。"""
     add, none = _missing(app)
     if add:
-        app.select_run_ids(sorted({i.run_id for i in app._selected_infos()} | set(add.values())))
+        app.select_run_ids(sorted({i.run_id for i in picked(app)} | set(add.values())))
     from ..core.common import fmt_T
     said = [f"補上 run {'、'.join(f'{o}（配 {r}）' for r, o in add.items())}"] if add else []
     said += [f"run {'、'.join(f'{i.run_id}' + (f'（{fmt_T(i.T_K)}）' if i.T_K is not None else '') for i in none[:4])} 附近沒有同一個溫度、電流往另一邊掃的那一張"] if none else []
@@ -731,7 +742,7 @@ def find_sets(info, runs, by="T", most=16, far=40):
         for k in range(a.run_id - far, a.run_id + far + 1):                                  # 只看附近的編號：一千張也不用兩兩都比
             b = neg.get(k)
             if b is not None and g == b[2] and near_T(a.T_K, b[0].T_K) and abs(top - b[1]) <= 0.1 * top:
-                near.append((scan_up(a) != scan_up(b[0]), abs(k - a.run_id), a.run_id, k, (a.T_K + b[0].T_K) / 2 if by == "T" else None, g))
+                near.append((scan_up(a) != scan_up(b[0]), abs(k - a.run_id), a.run_id, b[0].run_id, (a.T_K + b[0].T_K) / 2 if by == "T" else None, g))
     up, by_id = scan_up(info), {r.run_id: r for r in runs}
     for _way, _gap, i, k, T, g in sorted(near, key=lambda q: q[:4]):
         if i not in used and k not in used:
@@ -774,8 +785,8 @@ def lone_temps(info, runs, most=8):
 
 
 def _sets(app, by):
-    infos = app._selected_infos()
-    return find_sets(infos[0], app.all_runs, by) if infos else []
+    infos = picked(app)
+    return find_sets(infos[0], every(app), by) if infos else []
 
 
 def _named(got, k):
@@ -819,7 +830,7 @@ def stay(fn):
 def _stepper(by, what):
     """圖上方的一鍵：換成下一個溫度（閘極）的那一對，看色圖上的線有沒有描對；最後一個之後回到第一個（v2.168.0）。"""
     def at(app):
-        got, ids = _sets(app, by), {i.run_id for i in app._selected_infos()}
+        got, ids = _sets(app, by), {i.run_id for i in picked(app)}
         now = next((k for k, (_v, r) in enumerate(got) if ids & set(r)), -1)
         return got, (now + 1) % max(len(got), 1)
 
@@ -836,7 +847,7 @@ def _stepper(by, what):
         got, k = at(app)
         return f"{text}：{_named(got, k)}" if len(got) > 1 else None
     go.offer = offer
-    go.first = lambda app: getattr(app, "_ic_step", None) == (by, frozenset(i.run_id for i in app._selected_infos()))
+    go.first = lambda app: getattr(app, "_ic_step", None) == (by, frozenset(i.run_id for i in picked(app)))
     return go
 
 
@@ -1508,9 +1519,9 @@ def same_again(info, runs):
 
 def add_same(app):
     """一鍵：同樣條件重掃的都選起來，平均成一條（JDE、描線、多筆 Ic(B)；v2.196.0）。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    more = {k for i in infos for k in same_again(i, app.all_runs)} - have
+    more = {k for i in infos for k in same_again(i, every(app))} - have
     if more:
         app.select_run_ids(sorted(have | more))
     app.set_params({"jde_avg": True})
@@ -1519,9 +1530,9 @@ def add_same(app):
 
 def _same_offer(app, text):
     """有還沒選的重掃，或選了但沒有平均 → 給按鈕。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    again = {k for i in infos for k in same_again(i, app.all_runs)} if infos and len(infos) <= 12 else set()
+    again = {k for i in infos for k in same_again(i, every(app))} if infos and len(infos) <= 12 else set()
     return text if again - have or (again and not app.current_param("jde_avg")) else None
 
 
@@ -1530,9 +1541,9 @@ add_same.offer = _same_offer
 
 def add_rescans(app):
     """一鍵：重掃的同一段（同方向、反方向都可以）也選起來，看跳點有沒有跳在同樣的磁場。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    more = [k for i in infos[:2] for k in rescans(i, app.all_runs) if k not in have]
+    more = [k for i in infos[:2] for k in rescans(i, every(app)) if k not in have]
     if not more:
         app.status("沒有找到重掃的：要同一組接點、同一個溫度、同一種電流，磁場大部分重疊", "info")
         return
@@ -1542,9 +1553,9 @@ def add_rescans(app):
 
 
 def _again_offer(app, text):
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    return text if infos and len(infos) <= 2 and any(k not in have for i in infos for k in rescans(i, app.all_runs)) else None
+    return text if infos and len(infos) <= 2 and any(k not in have for i in infos for k in rescans(i, every(app))) else None
 
 
 add_rescans.offer = _again_offer
@@ -1567,9 +1578,9 @@ def finer_scans(info, runs):
 
 def add_finer(app):
     """一鍵：選起來的每一張，中間有補掃的也選起來（JDE 頁會接成一條）。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    more = {finer_scans(i, app.all_runs) for i in infos} - have - {None}
+    more = {finer_scans(i, every(app)) for i in infos} - have - {None}
     if not more:
         app.status("沒有找到補掃的：要同一組接點、同一個溫度、同一種電流、往同一邊掃，磁場範圍比原本的窄", "info")
         return
@@ -1578,9 +1589,9 @@ def add_finer(app):
 
 
 def _finer_offer(app, text):
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    return text if infos and any(finer_scans(i, app.all_runs) not in have | {None} for i in infos) else None
+    return text if infos and any(finer_scans(i, every(app)) not in have | {None} for i in infos) else None
 
 
 add_finer.offer = _finer_offer

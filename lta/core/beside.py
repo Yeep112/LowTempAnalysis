@@ -57,25 +57,121 @@ def _slow_range(info):
     return (float(got[0][0]), float(got[0][1])) if len(got) == 1 and len(r) > 1 else None
 
 
-def _maybe(items):
-    """哪幾筆可能接得起來：只看清單記得的範圍，不讀整張圖。大家的範圍都一樣（絕大多數）→ 空的，不花時間。"""
+def _close(a, b):
+    """兩段範圍是不是一段接一段（b 在上面；中間空的先放寬一點，看圖的時候再照一格多大看）。"""
+    wide = (a[1] - a[0], b[1] - b[0])
+    return a[0] < b[0] and a[1] < b[1] and min(wide) > 0 and a[1] - b[0] <= LAP * min(wide) and b[0] - a[1] <= 0.25 * max(wide)
+
+
+def _maybe(infos, unknown=True):
+    """哪幾筆可能接得起來（第幾筆）：只看清單記得的範圍，不讀整張圖。大家的範圍都一樣（絕大多數）→ 空的，不花時間。"""
     kinds = {}
-    for it in items:
-        info = getattr(it, "info", None)
-        if getattr(info, "is_2d", False) and not isinstance(it, Joined):
-            kinds.setdefault((getattr(info, "condition", None), tuple(getattr(info, "setpoints", None) or ())), {}).setdefault(_slow_range(info), []).append(it)
+    for k, info in enumerate(infos):
+        if getattr(info, "is_2d", False) and not isinstance(info.run_id, Runs):
+            kinds.setdefault((getattr(info, "condition", None), tuple(getattr(info, "setpoints", None) or ())), {}).setdefault(_slow_range(info), []).append(k)
     out = []
     for by in kinds.values():
         known, use = [r for r in by if r is not None], set()
         for a in known:
             for b in known:
-                wide = (a[1] - a[0], b[1] - b[0])
-                if a[0] < b[0] and a[1] < b[1] and min(wide) > 0 and a[1] - b[0] <= LAP * min(wide) and b[0] - a[1] <= 0.25 * max(wide):
+                if _close(a, b):
                     use |= {a, b}
-        if None in by and sum(map(len, by.values())) > 1:                       # 剛開檔，範圍還沒讀完：照圖看
+        if None in by and unknown and sum(map(len, by.values())) > 1:           # 剛開檔，範圍還沒讀完：照圖看
             use = set(by)
-        out += [it for r in use for it in by[r]]
+        out += [k for r in use for k in by[r]]
+    return sorted(out)
+
+
+def _same(p, q):
+    """接點和方向、溫度、閘極都一樣。"""
+    from ..analysis2d._common import near_T
+    from ..analysis2d.ic_trace import gates, same_setup
+    return p.condition == q.condition and list(p.setpoints) == list(q.setpoints) and near_T(p.T_K, q.T_K) and gates(p) == gates(q) and same_setup(p, q)
+
+
+def _chain(pairs):
+    """[(下面那一筆, 上面那一筆)…]（先好的先配）→ 一串一串。"""
+    after, before = {}, {}
+    for i, j in pairs:
+        if i not in after and j not in before:
+            after[i], before[j] = j, i
+    out = []
+    for i in after:
+        if i not in before:
+            out.append([i])
+            while out[-1][-1] in after:
+                out[-1].append(after[out[-1][-1]])
     return out
+
+
+def _joined_info(infos, lo, hi, ups):
+    """好幾筆的 RunInfo 合成一筆：編號、慢軸範圍、點數、時間。ups：每一段是不是往上掃。"""
+    head = min(infos, key=lambda i: int(i.run_id))
+    info = copy.copy(head)
+    info.run_id = Runs(sorted(int(i.run_id) for i in infos))
+    ranges = dict(getattr(info, "ranges", None) or {})
+    name = next((n for n in getattr(info, "setpoints", None) or () if n in ranges and len(ranges[n]) < 4), None)
+    if name is not None:
+        ranges[name] = (lo, hi, [lo, hi][::1 if ups[0] else -1] if len(set(ups)) == 1 else None)
+        info.ranges = ranges
+    for key, how in (("n_points", sum), ("duration_s", sum), ("start", min)):
+        got = [getattr(i, key) for i in infos if getattr(i, key, None)]
+        if got:
+            setattr(info, key, how(got))
+    return info
+
+
+OFFS = set()                       # 看過圖、接縫對不上的 {(下面, 上面)}（資料庫, 編號）：清單那邊也不要當成一張
+
+
+def _who(info):
+    return getattr(info, "db_path", ""), int(info.run_id)
+
+
+def listed(infos, far=40):
+    """清單上的每一筆 → 接著量的那幾筆合成一筆（「量測建議」、「每個溫度都疊上來」這種只看清單的用）。不讀資料：只看清單記得的範圍和名稱。沒有 → 原本那一串。"""
+    from . import sides as SD
+    key = None
+    if len(infos) >= 50:                                                      # 整份清單：一張圖會問十幾次，沒有變就不用再看
+        key = (id(infos), len(infos), sum(i.ranges is not None for i in infos), sum(i.n_points or 0 for i in infos), hash(tuple(i.exp_name for i in infos)), tuple(sorted(SD.FIX["join"])), len(OFFS))
+        if _LAST.get("key") == key:
+            return _LAST["got"]
+        _LAST.clear()
+    some, got_ = [infos[k] for k in _maybe(infos, unknown=False)], infos
+    if some:
+        got_ = _merge_infos(infos, some, far)
+    if key is not None:
+        _LAST.update(key=key, got=got_)
+    return got_
+
+
+_LAST = {}
+
+
+def _merge_infos(infos, some, far):
+    from . import sides as SD
+    from .db import grid_shape
+
+    def near(a, b):
+        """中間最多空幾格（一格多大：範圍 ÷ 幾條）。"""
+        (lo, hi), (lo2, hi2) = _slow_range(a), _slow_range(b)
+        step = [(y - x) / (n - 1) for (x, y), n in (((lo, hi), grid_shape(a.ranges, a.n_points)[1]), ((lo2, hi2), grid_shape(b.ranges, b.n_points)[1])) if n and n > 1]
+        return _close((lo, hi), (lo2, hi2)) and lo2 - hi <= (NEAR * max(step) if step else 0.03 * (hi2 - lo))
+    fast = lambda i: next((v[:2] for v in (i.ranges or {}).values() if len(v) > 3), (0.0, 0.0))      # noqa: E731
+    up = lambda i: (lambda r: r is None or r[-1] >= r[0])(next((v[2] for v in (i.ranges or {}).values() if len(v) == 3), None))      # noqa: E731
+    pairs = []
+    for i, a in enumerate(some):
+        for j, b in enumerate(some):
+            (p, q), gap = (fast(a), fast(b)), abs(int(a.run_id) - int(b.run_id))
+            if i != j and gap <= far and near(a, b) and max(abs(p[0] - q[0]), abs(p[1] - q[1])) <= OFF * max(p[1] - p[0], q[1] - q[0]) and _same(a, b) \
+                    and "apart" not in (SD.FIX["join"].get(int(a.run_id)), SD.FIX["join"].get(int(b.run_id))) and (_who(a), _who(b)) not in OFFS:
+                pairs.append((up(a) != up(b), gap, i, j))
+    home = {}
+    for chain in _chain([q[2:] for q in sorted(pairs)]):
+        got = [some[k] for k in chain]
+        one = _joined_info(got, _slow_range(got[0])[0], _slow_range(got[-1])[1], [up(i) for i in got])
+        home.update({id(i): one for i in got})
+    return list({id(home.get(id(i), i)): home.get(id(i), i) for i in infos}.values()) if home else infos
 
 
 def _scan(it):
@@ -99,13 +195,9 @@ def _scan(it):
 
 def alike(a, b):
     """除了慢軸的範圍，其他都一樣：掃的、量的、接點和方向、溫度、閘極、電流範圍。"""
-    from ..analysis2d._common import near_T
-    from ..analysis2d.ic_trace import gates, same_setup
-    p, q = a["it"], b["it"]
-    if p.info.condition != q.info.condition or list(p.info.setpoints) != list(q.info.setpoints) or getattr(p, "measured", None) != getattr(q, "measured", None) or a["m"].slow.unit != b["m"].slow.unit:
-        return False
-    span = max(a["f"][1] - a["f"][0], b["f"][1] - b["f"][0])
-    return bool(max(abs(a["f"][0] - b["f"][0]), abs(a["f"][1] - b["f"][1])) <= OFF * span and near_T(p.T, q.T) and gates(p.info) == gates(q.info) and same_setup(p.info, q.info))
+    p, q, span = a["it"], b["it"], max(a["f"][1] - a["f"][0], b["f"][1] - b["f"][0])
+    return bool(getattr(p, "measured", None) == getattr(q, "measured", None) and a["m"].slow.unit == b["m"].slow.unit
+                and max(abs(a["f"][0] - b["f"][0]), abs(a["f"][1] - b["f"][1])) <= OFF * span and _same(p.info, q.info))
 
 
 def next_to(a, b):
@@ -211,7 +303,14 @@ def _stack(parts):
             on &= q["S"] > 0.5 * (parts[k - 1]["hi"] + q["lo"])
         if k + 1 < len(parts):
             on &= q["S"] <= 0.5 * (q["hi"] + parts[k + 1]["lo"])
-        keep.append(np.flatnonzero(on))
+        keep.append(on)
+    for p, q, one, two in zip(parts, parts[1:], keep, keep[1:]):               # 同一個磁場兩筆都有、其中一條沒量完（中斷的那一條）：用完整的
+        n = [np.isfinite(np.asarray(w["m"].z.values, float)).sum(axis=1) for w in (p, q)]
+        for i in np.flatnonzero(p["on"] & (p["S"] >= q["lo"] - 0.1 * q["step"])):
+            j = int(np.nanargmin(np.where(q["on"], np.abs(q["S"] - p["S"][i]), np.nan)))
+            if abs(q["S"][j] - p["S"][i]) < 0.1 * q["step"] and one[i] != two[j] and (n[1][j] > 1.05 * n[0][i] if one[i] else n[0][i] > 1.05 * n[1][j]):
+                one[i], two[j] = two[j], one[i]
+    keep = [np.flatnonzero(on) for on in keep]
     down = not parts[0]["up"] and not parts[-1]["up"]
     rows = [(k, int(r)) for k, idx in enumerate(keep) for r in (idx if parts[k]["up"] else idx[::-1])]      # 由小到大
     rows = rows[::-1] if down else rows
@@ -260,21 +359,8 @@ class Joined:
     def __init__(self, scans, seams=()):
         its = [q["it"] for q in scans]
         head = min(its, key=lambda it: int(it.run_id))
-        ids = Runs(sorted(int(it.run_id) for it in its))
-        info, infos = copy.copy(head.info), [it.info for it in its]
-        info.run_id = ids
-        name = (getattr(info, "setpoints", None) or [""])[0]
-        ranges = dict(getattr(info, "ranges", None) or {})
-        name = next((n for n in getattr(info, "setpoints", None) or () if n in ranges and len(ranges[n]) < 4), None)
-        if name is not None:
-            up = [q["up"] for q in scans]
-            ranges[name] = (scans[0]["lo"], scans[-1]["hi"], [scans[0]["lo"], scans[-1]["hi"]][::1 if up[0] else -1] if len(set(up)) == 1 else None)
-            info.ranges = ranges
-        for key, how in (("n_points", sum), ("duration_s", sum), ("start", min)):
-            got = [getattr(i, key) for i in infos if getattr(i, key, None)]
-            if got:
-                setattr(info, key, how(got))
-        self.__dict__.update(_it=head, parts=its, scans=scans, seams=list(seams), run_id=ids, info=info, label=_label(head.label, head.run_id, ids))
+        info = _joined_info([it.info for it in its], scans[0]["lo"], scans[-1]["hi"], [q["up"] for q in scans])
+        self.__dict__.update(_it=head, parts=its, scans=scans, seams=list(seams), run_id=info.run_id, info=info, label=_label(head.label, head.run_id, info.run_id))
 
     def __getattr__(self, name):
         if name.startswith("__") or name in ("_it", "parts"):               # copy.copy 還沒把內容放回來的時候
@@ -314,36 +400,34 @@ def _label(text, old, ids):
 def _look(items):
     """→ (要接的 [[scan…]…], 每一串的接縫, 對不上的 [(scan, scan, 接縫)…], 使用者說不要接的 [(scan, scan)…])。"""
     from . import sides as SD
-    scans = [q for q in (_scan(it) for it in _maybe(items)) if q]
-    pairs = sorted(((a["up"] != b["up"], abs(int(a["it"].run_id) - int(b["it"].run_id)), i, j) for i, a in enumerate(scans) for j, b in enumerate(scans)
-                    if i != j and next_to(a, b) and alike(a, b)), key=lambda q: q[:4])
-    after, before, marks, off, told = {}, {}, {}, [], []
+    scans = [q for q in (_scan(items[k]) for k in _maybe([it.info for it in items])) if q]
+    pairs = sorted((a["up"] != b["up"], abs(int(a["it"].run_id) - int(b["it"].run_id)), i, j) for i, a in enumerate(scans) for j, b in enumerate(scans)
+                   if i != j and next_to(a, b) and alike(a, b))
+    good, marks, off, told, taken = [], {}, [], [], (set(), set())
     for _turn, _far, i, j in pairs:
-        if i in after or j in before:
+        if i in taken[0] or j in taken[1]:
             continue
-        if any(SD.FIX["join"].get(int(scans[k]["it"].run_id)) == "apart" for k in (i, j)):
-            told.append((scans[i], scans[j]))
+        a, b = scans[i], scans[j]
+        if any(SD.FIX["join"].get(int(q["it"].run_id)) == "apart" for q in (a, b)):
+            told.append((a, b))
             continue
-        s = seam(scans[i], scans[j])
+        s, key = seam(a, b), (_who(a["it"].info), _who(b["it"].info))
         if s["ok"]:
-            after[i], before[j], marks[i] = j, i, s
+            OFFS.discard(key)
+            good.append((i, j))
+            marks[i] = s
+            taken[0].add(i)
+            taken[1].add(j)
         else:
+            OFFS.add(key)
             off.append((i, j, s))
-    chains, seams = [], []
-    for i in after:
-        if i not in before:
-            chain = [i]
-            while chain[-1] in after:
-                chain.append(after[chain[-1]])
-            if _stack([scans[k] for k in chain]) is not None:
-                chains.append([scans[k] for k in chain])
-                seams.append([marks[k] for k in chain[:-1]])
-    return chains, seams, [(scans[i], scans[j], s) for i, j, s in off if i not in after and j not in before], told
+    chains = [c for c in _chain(good) if _stack([scans[k] for k in c]) is not None]
+    return [[scans[k] for k in c] for c in chains], [[marks[k] for k in c[:-1]] for c in chains], [(scans[i], scans[j], s) for i, j, s in off if i not in taken[0] and j not in taken[1]], told
 
 
 def together(items):
     """→ (接起來之後的, 幾行說明)。沒有可以接的（絕大多數）→ 原本那一串、[]。"""
-    if len(items) < 2 or not _maybe(items):
+    if len(items) < 2 or not _maybe([it.info for it in items]):
         return items, []
     chains, seams, off, told = _look(items)
     home = {}
@@ -356,7 +440,7 @@ def together(items):
 
 def first(items):
     """一次只看一筆的功能：第一筆，和接在它後面（前面）的那幾筆。"""
-    if len(items) < 2 or not _maybe(items):
+    if len(items) < 2 or not _maybe([it.info for it in items]):
         return items[:1]
     got = together(items)[0][0]
     return [it for it in items if any(it is q for q in members(got))]
@@ -376,7 +460,7 @@ def gate(func):
         if said:
             from .limits import tell
             tell(res, said)
-            _buttons(res, use, items)
+        _buttons(res, use, items)
         return res
     return run
 
@@ -396,8 +480,18 @@ def gate_fn(fn, every=False):
     return run
 
 
+def _more(items):
+    """選的這幾筆，清單上還有接著量、沒有一起選的 → [run…]（只看清單，不讀資料）。"""
+    book = getattr(items[0], "book", None) if items else None
+    if book is None or len(items) > 12:
+        return []
+    have = {r for it in items for r in ids_of(it)}
+    got = [set(i.run_id.ids) for i in listed(book.runs) if isinstance(i.run_id, Runs)]
+    return sorted({r for q in got if q & have for r in q} - have)
+
+
 def _buttons(res, use, items):
-    """接了的：可以不要接；自己說不要接的：可以接回來。"""
+    """接了的：可以不要接；自己說不要接的：可以接回來；清單上還有接著量的：一起選。"""
     from . import sides as SD
     from .registry import Result
     if not isinstance(res, Result):
@@ -409,11 +503,17 @@ def _buttons(res, use, items):
             from ..gui import side_ui
             side_ui.change(app, "join", ids, value)
         return do
-    res.actions = list(res.actions or []) + [(t, go(ids, v)) for t, ids, v in (("不要接成一張", on, "apart"), ("接成一張", off, None)) if ids]
+    more = _more(items)
+
+    def add(app):
+        app.select_run_ids(sorted({i.run_id for i in app._selected_infos()} | set(more)))
+        app.status(f"加上接著量的 run {'、'.join(map(str, more))}：接成一張看，接縫對不對得上寫在文字結果", "ok")
+    front = [(f"加上接著量的 run {'、'.join(map(str, more[:3]))}", add)] if more else []
+    res.actions = front + list(res.actions or []) + [(t, go(ids, v)) for t, ids, v in (("不要接成一張", on, "apart"), ("接成一張", off, None)) if ids]
 
 
 def words(chains, seams, off, told):
-    """接了哪幾筆、接縫差多少；沒有接的為什麼 → 幾行。"""
+    """接了哪幾筆、接縫差多少（不管幾張都寫成一行）；沒有接的為什麼 → 幾行。"""
     from .brief import brief
     from .limits import amount
     from .measurement import si_scale
@@ -422,33 +522,30 @@ def words(chains, seams, off, told):
     def show(parts):
         s = parts[0]["m"].slow
         k, u = si_scale(np.array([parts[0]["lo"], parts[-1]["hi"]]), s.unit, name=s.name)
-        return (lambda x: f"{float(f'{x / k:.3g}'):g}".replace("-", "−")), u, "磁場" if s.unit == "T" else "閘極電壓" if s.unit == "V" else "慢軸"
+        return (lambda x: f"{float(f'{x / k:.3g}') + 0.0:g}".replace("-", "−")), u, "磁場" if s.unit == "T" else "閘極電壓" if s.unit == "V" else "慢軸"
 
-    def size(w):
+    def size(w, most=""):
         if not np.isfinite(w["off"]):
             return "看不出差多少" if w["ok"] else "量到的東西不一樣"
         if abs(w["off"]) <= 2.0 * w["err"]:
             return f"的 {w['name']} 一樣（± {amount(2.0 * w['err'], w['unit'], 2)}）"
-        return f"的 {w['name']} 差 {amount(abs(w['off']), w['unit'], 2)}（{100 * w['part']:.2g} %）"
-    name = lambda parts: "&".join(str(int(q["it"].run_id)) for q in sorted(parts, key=lambda q: int(q["it"].run_id)))      # noqa: E731
-    loose = [w for marks in seams for w in marks if w["lap"] < 3]
-    note = "。沒有重疊的磁場，中間狀態有沒有變只能這樣看" if loose else ""
-    if 0 < len(chains) <= 3:
-        for parts, marks in zip(chains, seams):
-            n, u, what = show(parts)
-            out.append(f"run {name(parts)}：{what}一段接一段（{n(parts[0]['lo'])} ~ {n(parts[-1]['hi'])} {u}），接成一張看。接縫 "
-                       + "、".join(f"{n(w['at'])} {u} 兩邊{size(w)}" for w in marks))
-        out[-1] += note
-    elif chains:
-        worst = max((w for marks in seams for w in marks if np.isfinite(w["part"])), key=lambda w: w["part"], default=None)
-        out.append(f"{len(chains)} 張是分成好幾筆量、接起來看的（run " + "、".join(name(c) for c in chains[:4]) + (" …" if len(chains) > 4 else "") + "）"
-                   + (f"，接縫兩邊{size(worst).replace(' 差 ', ' 最多差 ')}" if worst else "") + note)
+        return f"的 {w['name']} {most}差 {amount(abs(w['off']), w['unit'], 2)}（{100 * w['part']:.2g} %）"
+    name = lambda parts: "&".join(str(r) for r in sorted(int(q["it"].run_id) for q in parts))      # noqa: E731
+    if chains:
+        marks, n = [w for q in seams for w in q], {len(c) for c in chains}
+        many = "兩筆" if n == {2} else "三筆" if n == {3} else "好幾筆"
+        note = "；兩段沒有重疊，只能這樣判斷" if any(w["lap"] < 3 for w in marks) else ""
+        if len(chains) == 1:
+            x, u, _what = show(chains[0])
+            out.append(f"run {name(chains[0])} 是分成{many}量的（{x(chains[0][0]['lo'])} ~ {x(chains[0][-1]['hi'])} {u}），接成一張看：接縫 " + "、".join(f"{x(w['at'])} {u} 兩邊{size(w)}" for w in marks) + note)
+        else:
+            worst = max(marks, key=lambda w: (np.isfinite(w["off"]) and abs(w["off"]) > 2.0 * w["err"], np.nan_to_num(w["part"])))
+            out.append("run " + "、".join(name(c) for c in chains[:4]) + (f" … 共 {len(chains)} 張" if len(chains) > 4 else "") + f" 各是分成{many}量的，接成一張看：接縫兩邊{size(worst, '最多')}" + note)
     for a, b, w in off[:3]:
-        n, u, what = show([a, b])
-        out.append(brief(f"⚠ run {int(a['it'].run_id)}、{int(b['it'].run_id)} 沒有接成一張：接縫 {n(w['at'])} {u} 兩邊{size(w)}，中間狀態可能變了（重新降溫、{what}走過別的地方）",
-                         f"run {int(a['it'].run_id)}、{int(b['it'].run_id)} 的接縫對不上"))
+        (x, u, what), who = show([a, b]), f"run {int(a['it'].run_id)}、{int(b['it'].run_id)}"
+        out.append(brief(f"⚠ {who} 沒有接成一張：接縫 {x(w['at'])} {u} 兩邊{size(w)}，中間狀態可能變了（重新降溫、{what}走過別的地方）", f"{who} 的接縫對不上"))
     if len(off) > 3:
         out.append(f"　還有 {len(off) - 3} 組的接縫也對不上，沒有接")
     if told:
-        out.append("你選了不要接成一張的：" + "、".join(f"run {int(a['it'].run_id)}、{int(b['it'].run_id)}" for a, b in told[:4]) + (" …" if len(told) > 4 else ""))
+        out.append("你選了不要接成一張的：run " + "、".join(name(q) for q in told[:4]) + (" …" if len(told) > 4 else "") + "（要改回來：Ctrl+Z，或在清單按右鍵「✎ 改過判斷的」）")
     return out

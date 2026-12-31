@@ -146,6 +146,7 @@ class FitToolbar(NavigationToolbar2Tk):
     def home(self, *args):
         self._on_home()
 from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, text_width, Pill, WrapCheck, req_size, pack_row, conf_new, paint_now
+from ..core import beside as BESIDE
 from ..core import bgdraw as BG
 from ..core import tmpfiles as TMP
 
@@ -14546,8 +14547,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """文字結果 + 「量測建議」那一段（v2.172.0）：放在摘要下面、自己一段，不想看就點一下收起來（會記住）。只是顯示：結果檔、匯出的文字不含這一段。"""
         from ..analysis2d import next_scan as NS
         try:
-            infos = [it.info for it in items]
-            lines = NS.moved_on(infos, self.all_runs, str(res.text or "")) + list(getattr(res, "advice", ()) or ()) + NS.missing(infos, self.all_runs)      # 中心還能不能用 → 磁場要設多少的表 → 還缺哪幾張（這一塊平常只看得到七行）
+            infos, runs = BESIDE.listed([it.info for it in items]), BESIDE.listed(self.all_runs)      # 分成好幾筆量的當成一張（v2.219.0）
+            lines = NS.moved_on(infos, runs, str(res.text or "")) + list(getattr(res, "advice", ()) or ()) + NS.missing(infos, runs)      # 中心還能不能用 → 磁場要設多少的表 → 還缺哪幾張（這一塊平常只看得到七行）
         except Exception:
             _swallowed()
             lines = []
