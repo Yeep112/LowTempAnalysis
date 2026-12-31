@@ -280,8 +280,7 @@ def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, 
     if not infos:
         raise ValueError("要給 runs=[...] 或 guids=[...]")
     items = sess.items(infos, pipeline=pipeline, labels=labels, colors=colors)
-    if not a.multi:
-        items = items[:1]
+    items = a.use(items)
     p = defaults_for(a, items)
     for k, val in (params or {}).items():
         if isinstance(val, dict) and k in p and isinstance(p[k], dict):

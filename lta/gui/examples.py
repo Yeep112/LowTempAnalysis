@@ -108,8 +108,7 @@ def render(name):
         items = [it for it in items if a.accepts(it.info)]     # 同一類裡混了不同量測方式時只用適用的
         if not items:
             continue
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         p = defaults_for(a, items)
         p.update({k: v for k, v in selftest.overrides(a).items() if k in p})
         try:

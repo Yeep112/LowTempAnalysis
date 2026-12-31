@@ -21,6 +21,7 @@ from ..core.registry import P, Result, analysis, sharp
 from ..analysis1d._common import crossed
 from ._common import cmap_param, _cached, _fingerprint, add_map, fmt_current, load_view, near_T
 from . import _izero as I0
+from . import _merge as MG
 from . import _small as SM
 from . import ic_trace as T
 
@@ -120,7 +121,7 @@ def parts_2d(items, p):
     for it in items:
         m = sharp(it).map2d()
         fs = load_view(it).f_scale or 1.0
-        out += [_finish(dict(q, it=it, run=it.run_id, runs=np.full(len(q["B"]), it.run_id), ids=q["row"], T=it.T, m=m)) for q in T.item_parts(m, pp, fs, it.run_id)]
+        out += [_finish(dict(q, it=it, run=it.run_id, runs=MG.origin(dict(q, run=it.run_id)), ids=q["row"], T=it.T, m=m)) for q in T.item_parts(m, pp, fs, it.run_id)]
     return out
 
 

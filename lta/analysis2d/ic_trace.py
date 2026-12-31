@@ -29,6 +29,7 @@ from . import _at_field as AF
 from . import _average as AV
 from . import _izero as I0
 from . import _jumps as J
+from . import _merge as MG
 from . import _reading as RE
 from . import _small as SM
 from ..analysis1d._common import crossed
@@ -1071,17 +1072,23 @@ def item_parts(m, p, fs, run=None):
             for key in ("v", "d", "other_v", "other_d"):
                 t[key] = np.where(np.asarray(t[key], float) > s["g"][-1] * (1 + 1e-9), np.nan, t[key])
         t["beyond"] = LM.few((t["short"] > 0) & ~np.isfinite(np.asarray(t["v"], float)) & ~np.isfinite(np.asarray(t["d"], float)))      # 電流沒掃到 Ic 的磁場
-        marks = lambda book, kind, sw=t["swap"]: {r: a for on in (False, True) for r, a in book.get((run, side, kind + "s" * on), {}).items() if r in where and sw[where[r]] == on}      # noqa: E731, B023
         skip = int(getattr(m, "first", 0))                                    # 只用了整張圖的一段（磁場來回掃）：第幾條照整張圖算（v2.213.0）
-        where = {int(r) + skip: j for j, r in enumerate(s["row"])}
+        idx = h["idx"][s["row"]]
+        home = [(run, int(r) + skip) for r in s["row"]] if not m.src else list(zip(m.src["run"][idx].tolist(), m.src["pos" if side > 0 else "neg"][idx].tolist()))      # 每一條是哪一筆的第幾條（好幾筆接成一張的各記各的，v2.219.0）
+        where = {w: j for j, w in enumerate(home)}
+
+        def marks(book, kind, sw=t["swap"], side=side, where=where):
+            """手動改的 → {這張圖的第幾條: 值}。"""
+            return {where[r_, r]: a for on in (False, True) for r_ in dict.fromkeys(w[0] for w in where) for r, a in book.get((r_, side, kind + "s" * on), {}).items()
+                    if (r_, r) in where and sw[where[r_, r]] == on}
         for kind in KINDS:
             y = np.array(t[kind])
             if kind == "v" and p.get("tr_at") == AT[1]:
                 y = y + t["mid"]
-            put = {where[r]: a for r, a in marks(fixed, kind).items() if a is not None}
+            put = {j: a for j, a in marks(fixed, kind).items() if a is not None}
             for j, a in put.items():
                 y[j] = a
-            off = [where[r] for r in marks(gone, kind) if np.isfinite(y[where[r]])]
+            off = [j for j in marks(gone, kind) if np.isfinite(y[j])]
             t["raw_" + kind] = np.array(y)
             y[off] = np.nan
             t[kind], t["moved_" + kind], t["off_" + kind] = y, sorted(set(put) - set(off)), off
@@ -1092,7 +1099,7 @@ def item_parts(m, p, fs, run=None):
         t["dead"] = t["dead"] & ~np.isin(np.arange(len(t["v"])), t["moved_v"])      # 沒有超導的磁場 Ic 就是 0（自己拖過的照自己的）
         for key in ("v", "raw_v") if i0 else ():
             t[key] = np.where(t["dead"] & np.isfinite(t[key]), 0.0, t[key])
-        out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=h["idx"][s["row"]], row=np.asarray(s["row"]) + skip))
+        out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=idx, row=np.array([w[1] for w in home]), **(dict(run_at=np.array([w[0] for w in home])) if m.src else {})))
     if len(out) == 2:                                                        # 從 −5 掃到 +500 μA：負的那邊只沾到一點點、什麼都沒有，不能當成一張 I⁻（會和自己配成一對，真的 I⁻ 那張就沒有人配）
         out = [q for q, o in (out, out[::-1]) if q["g"][-1] > 0.2 * o["g"][-1] or np.isfinite(q["v"]).any() or np.isfinite(q["d"]).any()]
     return out
@@ -1109,9 +1116,8 @@ def by_hand(parts):
     """手動拿掉的點 → {run: 幾個磁場}（Result.taken，v2.217.0）。平均過的拆回每一張；兩種描法拿掉同一個磁場只算一次。"""
     out = {}
     for q in (m for q in parts for m in AV.members(q)):
-        n = len({*q.get("off_v", ()), *q.get("off_d", ())})
-        if n:
-            out[int(q["run"])] = out.get(int(q["run"]), 0) + n
+        for r in MG.origin(q)[sorted({*q.get("off_v", ()), *q.get("off_d", ())})]:      # 接起來的：各算各的
+            out[int(r)] = out.get(int(r), 0) + 1
     return out
 
 
@@ -1173,6 +1179,11 @@ def pid_at(q, j, kind):
     return point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], q["side"], q["row"][j], kind, q["swap"][j])
 
 
+def line_id(q):
+    """這條線在 names、call 裡的鑰匙：「60+」「60-」（接起來的用第一筆的）。"""
+    return f"{int(q['run'])}{'+' if q['side'] > 0 else '-'}"
+
+
 def spikes(parts, line, names, ss, fs, bu, unit):
     """單獨突出的點 → (一行提醒或 [], [id…])。line(q) → (每個磁場的 Ic, 每一點是哪一種描法)；names：{"60+": 名字}（v2.193.0）。
     兩種高度輪流出現的磁場另外寫一行，不列進要刪的（v2.209.0）。旁邊的磁場都先跳一小步、只有它沒有的（Ic 就是主要那一跳）：是真的量到的，不說是描錯（v2.212.0）。"""
@@ -1181,10 +1192,11 @@ def spikes(parts, line, names, ss, fs, bu, unit):
         y, kind = line(q)
         step = float(np.median(np.diff(q["g"])))
         got, turn = J.in_turns(y, J.spikes(y, step), step)
-        n = f"{q['run']}{'+' if q['side'] > 0 else '-'}"
+        n = line_id(q)
+        called = names.get(n) or f"run {q['run']}{n[-1]}"
         if turn:
             at, pair = np.sort(q["B"][[j for j, _b in turn]]) / ss, np.sort([(float(y[j]), float(b)) for j, b in turn], axis=1) / fs
-            both.append(f"{names.get(n) or 'run ' + n} 在 " + (f"{at[0]:.3g} ~ {at[-1]:.3g} {bu}" if len(at) > 1 else f"{at[0]:.3g} {bu} 附近").replace("-", "−") + f"（約 {np.median(pair[:, 0]):.3g} 和 {np.median(pair[:, 1]):.3g} {unit}）")
+            both.append(f"{called} 在 " + (f"{at[0]:.3g} ~ {at[-1]:.3g} {bu}" if len(at) > 1 else f"{at[0]:.3g} {bu} 附近").replace("-", "−") + f"（約 {np.median(pair[:, 0]):.3g} 和 {np.median(pair[:, 1]):.3g} {unit}）")
         if not got:
             continue
         ids += [pid_at(q, j, kind[j]) for j, _base in got]
@@ -1192,7 +1204,7 @@ def spikes(parts, line, names, ss, fs, bu, unit):
         plain = [(j, base) for j, base in got if y[j] > base and not two[j] and two[max(j - 3, 0):j + 4].sum() >= 3]
         for some, where in ((plain, bare), ([w for w in got if w not in plain], out)):
             if some:
-                where.append(f"{names.get(n) or 'run ' + n} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in some[:4]) + (f" 等 {len(some)} 點" if len(some) > 4 else ""))
+                where.append(f"{called} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in some[:4]) + (f" 等 {len(some)} 點" if len(some) > 4 else ""))
     told = ["兩種高度輪流出現：" + "；".join(both) + "。附近的磁場也有一樣的兩種高度，比較像兩種狀態在換，不是描錯，沒有列進單獨突出的點"] if both else []
     if bare:
         told += ["只有這幾個磁場沒有先跳那一小步，Ic 就是主要那一跳：" + "；".join(bare) + "。是真的量到的，不是描錯；不想畫就按圖上方「刪掉單獨突出的點」"]
@@ -1782,7 +1794,7 @@ def ic_trace(fig, items, p):
             ax.plot(x, np.where(edge, q[kind] / fs, np.nan), color=col, lw=0.8, ls=":", gid="nohover")
             SK.note(ax.plot(x[fill], (q[kind] / fs)[fill], ls="none", marker=kw.get("marker") or "o", ms=kw.get("ms", 3), mfc="none", mec=col, mew=0.8, gid="nohover")[0], SK.FILLED)
             for j in np.flatnonzero(fill):                                    # 點它 = 排除原始的 V 的那一點（那裡沒有 dV/dI 的點）
-                pts.append((float(x[j]), float(q[kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], "v", q["swap"][j]), ax, j in q["moved_v"], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
+                pts.append((float(x[j]), float(q[kind][j] / fs), pid_at(q, j, "v"), ax, j in q["moved_v"], ln, call[line_id(q)]))
         step = float(np.median(np.diff(q["g"]))) / fs
         if p.get("tr_err") and ax in overs.values():                          # ±（校正後的範圍；v2.196.0）
             more, err = (w / fs for w in reading(q, kind))
@@ -1798,7 +1810,7 @@ def ic_trace(fig, items, p):
         if q["off_" + kind]:
             crossed(ax, x[q["off_" + kind]], q["raw_" + kind][q["off_" + kind]] / fs)
         for j in q["moved_" + kind]:
-            pid = point_id(q["run"], q["side"], q["row"][j], kind, q["swap"][j])
+            pid = pid_at(q, j, kind)
             mk, = ax.plot([x[j]], [y[j]], "D", ms=5, color=col, mec="white", mew=0.9, ls="none", zorder=9, gid="nohover")
             mk.lta_drag = Drag("tr_fix", q["run"], axis="y", value=lambda v, _old, pid=pid: _moved(pid, v * fs, off_), group=("fix", pid), step=step / 5,
                                menu=[("恢復自動", lambda _old, pid=pid: {"tr_fix": lambda old: set_fix(old, pid, None)}),
@@ -1809,16 +1821,16 @@ def ic_trace(fig, items, p):
             for a_ in ax.lines[before:]:
                 a_.lta_groups = (*(getattr(a_, "lta_groups", None) or ()), SIDE_KEY[q["side"]])
         if "far" in q:                                                         # 平均過的：點它 = 刪掉離其他幾張最遠的那一張的那一點；細線 = 原本的每一張
-            pts.extend((float(x[j]), float(y[j]), pid_at(q, j, kind), ax, False, ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]) for j in np.flatnonzero(np.isfinite(y)))
+            pts.extend((float(x[j]), float(y[j]), pid_at(q, j, kind), ax, False, ln, call[line_id(q)]) for j in np.flatnonzero(np.isfinite(y)))
             for m in q["each"]:
                 if not many:
                     SK.note(ax.plot(*GL.join(m["B"] / ss, m[kind] / fs, **torn(m)), "-", color=col, lw=0.6, alpha=0.4, gid="nohover", label="_nolegend_")[0], SK.AVERAGED)
                 off = m["off_" + kind]
                 if off:
                     crossed(ax, m["B"][off] / ss, m["raw_" + kind][off] / fs)
-                    pts.extend((float(m["B"][j] / ss), float(m["raw_" + kind][j] / fs), point_id(m["run"], m["side"], m["row"][j], kind, m["swap"][j]), ax, False, ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]) for j in off)
+                    pts.extend((float(m["B"][j] / ss), float(m["raw_" + kind][j] / fs), pid_at(m, j, kind), ax, False, ln, call[line_id(q)]) for j in off)
         for j in np.flatnonzero(np.isfinite(q["raw_" + kind]) & (True if skip is None else ~skip)):
-            pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind, q["swap"][j]), ax, j in q["moved_" + kind], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
+            pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), pid_at(q, j, kind), ax, j in q["moved_" + kind], ln, call[line_id(q)]))
         return ln
 
     ss = v0.s_scale or 1.0

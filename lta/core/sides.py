@@ -13,8 +13,8 @@ import numpy as np
 AUTO, BOTH, POS, NEG = "自動（只畫有變化的那邊）", "兩邊都畫", "只畫正的（> 0）", "只畫負的（< 0）"
 CHOICES = [AUTO, BOTH, POS, NEG]
 RENAMED = {"True": POS, "False": AUTO, "1": POS, "0": AUTO, "true": POS, "false": AUTO}      # 以前是打勾的
-FIX = {"side": {}, "sym": {}, "sc": {}}                     # 判斷錯了、使用者自己改的（每個資料庫自己記）：run → "pos"／"neg"／"both"；"same"／"diff"／"none"
-VALID = {"side": ("pos", "neg", "both"), "sym": ("same", "diff", "none"), "sc": ("yes", "no")}      # sc：有沒有超導轉變（core/ivkind，v2.175.0）
+FIX = {"side": {}, "sym": {}, "sc": {}, "join": {}}         # 判斷錯了、使用者自己改的（每個資料庫自己記）：run → "pos"／"neg"／"both"；"same"／"diff"／"none"
+VALID = {"side": ("pos", "neg", "both"), "sym": ("same", "diff", "none"), "sc": ("yes", "no"), "join": ("apart",)}      # sc：有沒有超導轉變（core/ivkind，v2.175.0）；join：分開量的不要接成一張（core/beside，v2.219.0）
 MAX_ROWS, MAX_COLS = 240, 160                     # 判斷用不到每一格：大的色圖先抽稀，不會拖慢
 
 
@@ -202,10 +202,10 @@ def choose(value, it, m):
     if value != AUTO:
         return {POS: "pos", NEG: "neg"}.get(value, "both"), None
     from .measurement import is_field, is_gate, is_lockin_name
-    from .registry import Item
+    from .ivkind import _raw
     if getattr(it, "steps", None) and getattr(it, "ds", None) is not None:
         try:
-            m = Item(it.ds, "", "", steps=[]).map2d()              # 用沒處理過的資料判斷：開了 log、微分也不會變
+            m = _raw(it).map2d()                                   # 用沒處理過的資料判斷：開了 log、微分也不會變
         except (ValueError, KeyError):
             return "both", None
     fast, z = m.fast, m.z

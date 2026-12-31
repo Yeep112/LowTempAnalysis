@@ -171,10 +171,8 @@ class Outward:
         i, j = slice(None) if self.loop is None else self.loop["out"], slice(None) if self.part is None else self.part["rows"]
         cut = lambda v: np.asarray(v)[j][:, i]      # noqa: E731
         got = replace(m, slow=replace(m.slow, values=cut(m.slow.values)), fast=replace(m.fast, values=cut(m.fast.values)), z=replace(m.z, values=cut(m.z.values)),
-                      turned=None if m.turned is None else np.asarray(m.turned)[j],
+                      turned=None if m.turned is None else np.asarray(m.turned)[j], src=m.src and {k: np.asarray(q)[j] for k, q in m.src.items()},
                       even={**m.even, **{k: cut(m.even[k]) for k in ("at", "plain") if k in m.even}} if m.even else None)
-        if getattr(m, "flat", None) is not None:
-            got.flat = m.flat
         got.first = 0 if self.part is None else int(self.part["rows"][0])      # 手動刪、拖的點記的是整張圖的第幾條：往上、往下兩段才不會混在一起
         return got
 

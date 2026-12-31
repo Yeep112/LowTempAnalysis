@@ -15,6 +15,11 @@ NARROW, FINER = 0.7, 0.75      # 範圍要比原本的窄、格子要比原本�
 CLOSE, SEAM = 0.03, 0.04       # 重疊的地方差到最大 Ic 的幾成以內才接；接縫兩邊
 
 
+def origin(q):
+    """這條線每一點是哪一筆量的（接了補掃、分成好幾筆量接起來的 → 原本那一筆；v2.219.0）。"""
+    return np.asarray(q["run_at"]) if "run_at" in q else np.full(len(q["B"]), q["run"])
+
+
 def grid(B):
     return float(np.median(np.abs(np.diff(np.sort(B))))) if len(B) > 1 else np.inf
 
@@ -64,7 +69,7 @@ def join(a, b):
     src = [(a, keep), (b, np.arange(len(b["B"])))]
     B = np.concatenate([q["B"][k] for q, k in src])
     o = np.argsort(B, kind="stable")
-    out = dict(a, B=B[o], coarse=a, fine=b, part=(lo, hi), run_at=np.concatenate([np.full(len(k), "+".join(map(str, q["runs"])) if "runs" in q else q["run"]) for q, k in src])[o], row=np.concatenate([np.asarray(q["row"])[k] for q, k in src])[o])
+    out = dict(a, B=B[o], coarse=a, fine=b, part=(lo, hi), run_at=np.concatenate([np.full(len(k), "+".join(map(str, q["runs"]))) if "runs" in q else origin(q)[k] for q, k in src])[o], row=np.concatenate([np.asarray(q["row"])[k] for q, k in src])[o])
     for name in ("v", "d", "raw_v", "raw_d", "mid", "err", "fill", "more_v", "more_d", "sure_v", "sure_d"):
         if name in a and name in b:
             out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
@@ -72,7 +77,7 @@ def join(a, b):
         if name in a and name in b:
             out[name] = np.concatenate([np.asarray(q[name])[k] for q, k in src])[o]
     if "far" in a or "far" in b:                                             # 平均過的：點一下要刪哪一張的哪一點，接起來之後還是對的（v2.196.0）
-        each = lambda q, kind: q["far"][kind] if "far" in q else (np.full(len(q["B"]), q["run"]), np.asarray(q["row"]), np.asarray(q.get("swap", np.zeros(len(q["B"]), bool))))      # noqa: E731
+        each = lambda q, kind: q["far"][kind] if "far" in q else (origin(q), np.asarray(q["row"]), np.asarray(q.get("swap", np.zeros(len(q["B"]), bool))))      # noqa: E731
         out["far"] = {kind: tuple(np.concatenate([np.asarray(each(q, kind)[j])[k] for q, k in src])[o] for j in (0, 1, 2)) for kind in ("v", "d")}
     for name in ("off_v", "off_d", "moved_v", "moved_d"):
         flag = np.concatenate([np.isin(k, np.asarray(list(q[name]), int)) for q, k in src])[o]

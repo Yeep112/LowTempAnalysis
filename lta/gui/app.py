@@ -8489,7 +8489,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     "在篩選框打 T_ 只顯示有溫度的資料，再按「全選」")
         sel = len(self.tree.selection())
         if not a.multi and sel > 1:
-            return f"這個功能一次分析一筆（目前用第一筆 run {items[0].run_id}）；在清單按 ↑ / ↓ 換下一筆"
+            return f"這個功能一次分析一筆（目前用第一筆 run {'&'.join(str(it.run_id) for it in items)}）；在清單按 ↑ / ↓ 換下一筆"
         return None
 
     # ---------------------------------------------------------------- 參數值（每個資料庫各自記住）
@@ -9253,8 +9253,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             items = self._items()
         except Exception:
             items = []
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         defaults = {}
         if a.item_defaults and items:
             try:
@@ -9436,8 +9435,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             items = self._items()
         except Exception:
             items = []
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         try:
             defaults = a.item_defaults(items, self._params(per_item=False)) if items else {}
         except Exception:
@@ -9474,7 +9472,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tr = getattr(self, "item_tree", None)
         rids = [int(i) for i in tr.get_children()] if tr is not None else []
         if not rids:
-            rids = [it.run_id for it in (self._items() if a.multi else self._items()[:1])]
+            rids = [it.run_id for it in a.use(self._items())]
         try:
             vals = series_values(text, len(rids))
             for v in vals:
@@ -11545,8 +11543,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._set_busy(None)
             self._welcome()
             return
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         if not all(a.supports_condition(it.info.condition) for it in items):
             twin = self._twin(a, items)
             conds = "、".join(sorted({CONDITIONS[it.info.condition]["short"] for it in items}))
@@ -11559,8 +11556,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._build_params()
                 self.status(f"選取的是{conds}資料 → 自動改用「{twin.name}」", "ok")
                 a = twin
-                if not a.multi:
-                    items = items[:1]
+                items = a.use(items)
             else:
                 self._set_plot_header(a, items)
                 self._compute_gen += 1
