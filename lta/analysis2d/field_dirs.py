@@ -13,6 +13,7 @@ from ..core.quiet import swallowed as _swallowed
 import numpy as np
 
 from ..core import evidence as EV
+from ..core import gapless as GL
 from ..core import measurement as M
 from ..core.physics import point_noise
 from ..core.registry import P, Result, analysis
@@ -249,7 +250,7 @@ def field_dirs(fig, items, p):
             for q in panels:
                 x = np.asarray(q["S"], float)[:, 0]
                 o = np.argsort(x)
-                ln, = axr.plot(x[o], q["Icp"][o] / cs, "o-", ms=2.5, lw=1.2, color=q["color"],
+                ln, = axr.plot(*GL.join(x[o], q["Icp"][o] / cs), "o-", ms=2.5, lw=1.2, color=q["color"],
                                label=f"{q['sym']}（run {q['it'].info.run_id}）")
                 if p.get("hide_line"):
                     follow(ln, q["ax"])

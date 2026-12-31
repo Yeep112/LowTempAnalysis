@@ -165,7 +165,8 @@ class Island:
                 self._later_job = None
         self.w_to, self.h_to = self.size_for(self.text)
         self.w_to = max(self.w_to, self._w_min)
-        if not self.animate or not self.shown:
+        open_ = bool(self.text) and self.h >= T.px(OPEN_H) - 2      # 已經展開著，只是換字（3/8 → 4/8）：直接換。以前每換一次字就重跑一次展開的動畫，中間沒有字，算的時候一直閃（v2.216.0）
+        if not self.animate or not self.shown or open_:
             self._cancel_anim()
             self.w, self.h = self.w_to, self.h_to
             self.draw()

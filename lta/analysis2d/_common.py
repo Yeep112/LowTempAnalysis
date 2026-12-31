@@ -12,6 +12,7 @@ import time
 import numpy as np
 from matplotlib import colormaps
 
+from ..core import gapless as GL
 from ..core.measurement import is_field, plain, si_scale, tex_safe
 
 CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "coolwarm", "gray"]
@@ -1820,6 +1821,10 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         z = np.asarray(Z[i], float)
         return np.asarray(state["post"](np.asarray(Y[i], float), z), float) if state["post"] else z
 
+    def cut_xz(i):
+        """第 i 條切線要畫的 (x, z)：移除的跳點不留洞，線直接接到下一點（v2.216.0）。"""
+        return GL.join(Y[i], cut_z(i))
+
     def hint():
         """一條切線都沒有：右邊寫一句怎麼加（v2.165.0，使用者 2026-12-26 的截圖：右邊空的一格）。只在螢幕上，不存進圖檔（legendhide）。"""
         old = state.pop("hint", None)
@@ -1856,8 +1861,9 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         i = int(np.argmin(np.abs(X_axis - x)))
         c = palette(state["n"] % 10)
         state["n"] += 1
-        ln, = ax_cut.plot(Y[i], cut_z(i), color=c, lw=1.3, label=at_text(X_axis[i], X_axis))
-        ln.lta_raw = cut_z(i)
+        x_, z_ = cut_xz(i)
+        ln, = ax_cut.plot(x_, z_, color=c, lw=1.3, label=at_text(X_axis[i], X_axis))
+        ln.lta_raw = z_
         state["lines"].append(ln)
         if state.get("hint") is not None:
             hint()
@@ -1973,8 +1979,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         state["marks"][k].set_xdata([X_axis[i], X_axis[i]])
         state["xs"][k] = float(X_axis[i])
         ln = state["lines"][k]
-        ln.lta_raw = cut_z(i)
-        ln.set_data(Y[i], ln.lta_raw + getattr(ln, "lta_offset", 0.0))   # 拖曳中先用原本的平移，放開再重新等距
+        x_, ln.lta_raw = cut_xz(i)
+        ln.set_data(x_, ln.lta_raw + getattr(ln, "lta_offset", 0.0))     # 拖曳中先用原本的平移，放開再重新等距
         ln.set_label(at_text(X_axis[i], X_axis))
 
     # ---- 只重畫切線面板：色圖畫一次存成背景，之後加 / 移 / 清切線都只重畫右邊那張和標記線
@@ -2306,8 +2312,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         """切線圖的再處理（v2.159.0）：fn(x, y) → 新的 y（None = 拿掉）、label = 新的 Y 軸名稱。現在的切線、之後加的、拖的都套。"""
         state["post"], state["zl"] = fn, (label or zl) if fn else zl
         for ln, x in zip(state["lines"], state["xs"]):
-            ln.lta_raw = cut_z(int(np.argmin(np.abs(X_axis - x))))
-            ln.set_ydata(ln.lta_raw + getattr(ln, "lta_offset", 0.0))
+            x_, ln.lta_raw = cut_xz(int(np.argmin(np.abs(X_axis - x))))
+            ln.set_data(x_, ln.lta_raw + getattr(ln, "lta_offset", 0.0))
         for sl, (_a, _t, prof) in zip(state["slopes"], state["slope_arts"]):
             if prof is not None:
                 fy, fz = profile(sl["x0"], sl["y0"], sl["x1"], sl["y1"])
@@ -2403,7 +2409,7 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0):
         if np.max(np.abs(run3)) <= 1.01 * step and np.max(np.abs(ds)) > 0:
             return [f"二極體效應：看不出來（ΔIc = Ic+ − |Ic−| 都在電流一格 {step / scale:.3g} {unit} 左右，右軸不畫）"]
     ax_r = ax.twinx()
-    ax_r.plot(S[o], d[o] / scale, "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
+    ax_r.plot(*GL.join(S[o], d[o] / scale), "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
     ax_r.axhline(0, color="C3", lw=0.7, ls=":", alpha=0.6, gid="nohover")
     ax_r.set_ylabel(f"ΔIc ({unit})" if unit else "ΔIc", color="C3")
     ax_r.tick_params(axis="y", colors="C3")

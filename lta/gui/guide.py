@@ -9,6 +9,7 @@ import os
 import tkinter as tk
 from tkinter import ttk
 
+from . import crumb
 from . import theme as T
 
 
@@ -589,6 +590,8 @@ def action_map(app):
             "stars": lambda: (app.only_star_var.set(True), app._on_mark_filter()),
             "fill_series": app.focus_fill_series,
             "only_sel": app.toggle_only_selected,
+            "facet": lambda: (app.focus_search(), app.status("清單上面「只看」那一列：點一個溫度（磁場、閘極）只列那幾筆，再點一下拿掉", "info")),
+            "crumb": lambda: crumb.popup(app) if app._crumb.winfo_manager() else app.status("先選資料畫一張圖：標題下面就會寫這個功能在左欄的哪一組", "info"),
             "search_value": lambda: (app._filter_entry.focus_set(),
                                      app.status("搜尋框：BG=20、BG=-20..20、TG=..0、T=1..2（名稱裡的值或溫度）", "info")),
             "cards_fold": lambda: app.set_cards_open(app.cards_compact()),
@@ -606,7 +609,7 @@ def action_map(app):
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
-            "datefilter": app.date_menu, "controls": lambda: _controls(app),
+            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "controls": lambda: _controls(app),
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
@@ -799,7 +802,7 @@ class CommandPalette:
         acc = T.ACCENTS[app.category]
         self.win = tk.Toplevel(app.root)
         self.win.title("我想要…")
-        self.win.configure(bg=T.CARD, highlightthickness=2, highlightbackground=acc["main"])
+        self.win.configure(bg=T.CARD, highlightthickness=2, highlightbackground=acc["main"], highlightcolor=acc["main"])      # 2D 的時候以前是 1D 的顏色
         try:
             self.win.transient(app.root)
         except Exception:
@@ -821,7 +824,8 @@ class CommandPalette:
                              highlightthickness=1, highlightbackground=T.BORDER, highlightcolor=T.BORDER,
                              selectbackground=acc["soft"], selectforeground=T.TEXT)
         sb = ttk.Scrollbar(box, orient="vertical", command=self.lb.yview)
-        self.lb.configure(yscrollcommand=sb.set)
+        from . import edges
+        edges.attach(self.lb, sb.set)
         self.lb.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         from .widgets import Tooltip
@@ -1173,7 +1177,7 @@ INTRO = [
         "F1 說明中心　Ctrl+K 搜尋　Ctrl+S 存圖　F5 重新讀資料庫　Ctrl+Z / Ctrl+Y 復原 / 重做",
         "Ctrl+C 複製圖（直接貼到 PowerPoint / Word）　Ctrl+Shift+C 複製向量圖",
         "F11 專注模式：圖放到最大（也可以在圖的空白處點兩下），Esc 回來",
-        "清單按 ↑ / ↓ 換下一筆並重畫",
+        "清單按 ↑ / ↓ 換下一筆並重畫；Shift + ↑ / ↓ 連著選，Ctrl + ↑ / ↓ 再加一筆，空白鍵拿掉現在這一筆",
         "Ctrl + 滾輪：放大 / 縮小滑鼠底下的圖（3D 圖也可以）；🏠 回到原本的範圍",
         "改標籤：在圖上的 X / Y / Z 軸標籤、色條標籤或標題上「點兩下」直接改名（只改這張圖）",
         "改圖例：在圖例的一項上「點兩下」改名，可以選這筆資料在所有圖都用這個名字；點一下 = 隱藏 / 顯示",

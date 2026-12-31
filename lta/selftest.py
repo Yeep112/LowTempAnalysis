@@ -95,6 +95,8 @@ def make_db(path, seed=0, extra=None):
                            parent_datasets TEXT);   -- qcodes 0.38 的 runs 欄位
     """)
     t0 = time.time() - 86400
+    if time.localtime(t0).tm_hour >= 19:                     # 一分鐘一筆：全部留在同一天（跨過半夜的話清單會多一欄日期，晚上跑和白天跑就不一樣；v2.216.0）
+        t0 -= 5 * 3600
     run_id = 0
 
     def add(kind, sample, specs, columns, data):
@@ -707,9 +709,10 @@ def run_analyses(db, runs, rep):
                     FigureCanvasAgg(fig)
                     res = a.func(fig, items, p)
                     fig.canvas.draw()
-                    from .axischeck import clipped, nameless
+                    from .axischeck import clipped, nameless, untold
                     assert not clipped(fig), ("曲線被縱軸的範圍切掉", clipped(fig))
                     assert not nameless(fig, items), ("圖例要寫是哪一筆 run", nameless(fig, items))      # v2.174.0（使用者 2026-12-27）
+                    assert not untold(fig), ("淡色、空心的點要寫是什麼", untold(fig))      # v2.216.0（使用者 2026-12-31）
                     if res.on_click is not None:
                         ax = fig.axes[0]
                         from matplotlib.backend_bases import MouseEvent
@@ -1329,7 +1332,7 @@ def check_twin_smooth():
         for a_ in lst:
             for q in a_.params:
                 if getattr(q, "aux", False):
-                    assert q.default is False and q.shared, (a_.name, q.key)
+                    assert (q.default is False or q.key == "jde_pale") and q.shared, (a_.name, q.key)      # jde_pale 不是多畫東西，是主線哪幾段畫淡（圖例有寫、這裡關得掉）
     f = Figure()
     CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth_mode=CM.TW_SMOOTH[1]))
     sm = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_smooth", False)]
@@ -4221,7 +4224,7 @@ def check_no_popup_in_tests():
                     isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "tk_popup"
                     for c in ast.walk(n)):
                 pops.add(n.name)
-    assert "group_menu" in pops and "date_menu" in pops and "group_menu_build" not in pops, sorted(pops)
+    assert "group_menu" in pops and "tree_cols_menu" in pops and "group_menu_build" not in pops, sorted(pops)
     allowed = {"show_search_history"}          # 以前就有、雲端一直跑得過的（測試裡把 tk_popup 換掉了）
     bad = []
     for f in (os.path.join(here, "selftest.py"), os.path.join(here, "measure", "selftest.py")):
@@ -4659,7 +4662,8 @@ def check_lockin_d2():
         f2 = Figure()
         a.func(f2, its[:1], defaults_for(a))
         top = [l_ for l_ in f2.axes[0].get_lines() if l_.get_gid() != "nohover"][0]
-        assert np.isnan(np.asarray(top.get_ydata(), float)[1500]), "「⌫ 修 noise」拿掉的點也不算"
+        whole = [l_ for l_ in fo.axes[0].get_lines() if l_.get_gid() != "nohover"][0]
+        assert len(top.get_ydata()) == len(whole.get_ydata()) - 1 and np.isfinite(top.get_ydata()).all(), "「⌫ 修 noise」拿掉的點也不算（線直接接過去，v2.216.0）"
     finally:
         SP.clear()
     return "±500 nA 的小台階變成最大的尖峰；log、疊圖、橡皮擦"
@@ -5814,7 +5818,8 @@ def check_ic_trace_v2171():
     f, r = go(pair)
     f0, r0 = go(pair, tr_fill=False)
     ax, ax0 = f.axes[0], f0.axes[0]
-    hollow = [ln for ln in ax.get_lines() if ln.get_markerfacecolor() == "none" and ln.get_linestyle() == "None"]
+    hollow = [ln for ln in ax.get_lines() if ln.get_markerfacecolor() == "none" and ln.get_linestyle() == "None" and len(ln.get_xdata())]
+    assert [t.get_text() for t in ax.get_legend().get_texts()][-1] == "空心：用原始的 V 補的", "圖例寫空心是什麼（v2.216.0）"
     assert len(hollow) == 2 and min(len(ln.get_xdata()) for ln in hollow) > 10 and not [ln for ln in ax0.get_lines() if ln.get_markerfacecolor() == "none"], "補的點是空心的"
     assert "個用原始的 V 補（空心點）" in r.text and "空心點" not in r0.text, r.text
     head, tab = r.export["Ic_plus_run11"]
@@ -8101,7 +8106,7 @@ def check_jumps_v2187():
     a.func(fig, its, dict(defaults_for(a, its), jde_jump=False))
     assert not fig.axes[1].patches and "I⁺ 的跳點" not in [t.get_text() for t in fig.axes[1].get_legend().get_texts()], "關得掉"
     r = a.func(Figure(figsize=(8, 8)), maps([]), defaults_for(a, its))
-    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_norm", "jde_T", "jde_jT", "jde_strict"), r.text
+    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_pale", "jde_norm", "jde_T", "jde_jT", "jde_strict"), r.text
     # 清單的「偏移」：正負本來就差一點、又有跳點的一對，也要算得出中心，差多少寫進誤差（以前只寫「只有 I⁺」）
     from .analysis2d import field_shift as FS
     two = maps(hops)                                                        # 上面種的跳點加起來不是 0：I⁺ 整條比 I⁻ 大 30 µA 左右
@@ -8118,7 +8123,7 @@ def check_jumps_v2187():
     raw = [x[3] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]] if "dI = " in r.export["dI_vs_B"][0][3] else [x[4] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]]
     want = np.array([np.nan if v == "" else v for v in raw], float)
     have = np.array([np.nan if x[1] == "" else x[1] for x in rows], float)
-    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_strict",)
+    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_pale", "jde_strict"), r.hide_aux
     return f"沒有跳點的 240 條只有 {wrong} 條誤判；種進去的 240 個漏 {miss} 個；對稱 {says['same'].count('same')}/150、亂跳說成對稱 {says['apart'].count('same')}/150；ΔI 高的那一段對"
 
 
@@ -8847,7 +8852,7 @@ def check_average_v2198():
     assert np.nanmedian(col(now, pm_)) < 0.9 * np.nanmedian(col(one, pm_)) and err(now) < 0.9 * np.mean([err(one), err(before.export["Ic_plus_run64"])]), (err(one), err(now))
     assert AV.how_many(r.text) == [2, 2] and AV.how_many(before.text) == [], "圖說草稿：真的平均了的才寫"
     names = [ln.get_label() for ln in fig.axes[0].lines]
-    assert any("run 60+64" in n for n in names) and sum(ln.get_alpha() == 0.4 for ln in fig.axes[0].lines) == 4, names
+    assert any("run 60+64" in n for n in names) and sum(ln.get_alpha() == 0.4 and len(ln.get_xdata()) > 0 for ln in fig.axes[0].lines) == 4, names
     # 點平均的那一點 → 刪最遠的那一張；刪掉之後只剩另一張
     bad = maps(60, 1e-6) + maps(64, 1e-6)
     I = np.abs(bad[2].m.fast.values[0])
@@ -8982,7 +8987,7 @@ def check_align_v2199():
         assert abs(by - 2.0) < 0.12, (a.name, by)
     # 磁場的 0 移到中心：對齊過的那一張也跟著移，讀值（zero）加起來對
     r, fig = page(tr, its, jde_avg=True, jde_align=True, tr_zero=True)
-    thin = [ln for ln in fig.axes[0].lines if ln.get_alpha() == 0.4]
+    thin = [ln for ln in fig.axes[0].lines if ln.get_alpha() == 0.4 and len(ln.get_xdata())]
     assert len(thin) >= 4 and max(ln.get_xdata()[-1] for ln in thin) - min(ln.get_xdata()[-1] for ln in thin) > 1.5, "細線：各自移到對齊的地方"
     assert np.allclose([w[0] for w in page(tr, its, jde_avg=True, jde_align=True)[0].export["Ic_plus_run60+64"][1]], B * 1e3), "平均的磁場照最早那一張"
 
@@ -11330,12 +11335,12 @@ def check_pooled_v2213():
     return f"小台階 2 μV、四張：錯 {got[2.0, 4, 0][1]} / {got[2.0, 4, 0][0]} 個磁場（以前全部都錯）；3 μV、兩張：{got[3.0, 2, 0][1]} / {got[3.0, 2, 0][0]}；沒有小台階、每次跳的電流差 4 格的都沒有多畫"
 
 
-def _grow(run, side, T_K, amp, shear, whole=False):
-    """編的一張：Ic(B) = amp × 圓頂，中心移 shear·amp（電流自己的磁場）；whole：移的量不隨溫度變（整條一起縮放）。真正的零磁場 0.3 mT。"""
+def _grow(run, side, T_K, amp, shear, whole=False, nB=61, top=None):
+    """編的一張：Ic(B) = amp × 圓頂，中心移 shear·amp（電流自己的磁場）；whole：移的量不隨溫度變（整條一起縮放）。真正的零磁場 0.3 mT。top：電流掃到幾 μA（空 = 夠大）。"""
     rng = np.random.default_rng(run)
-    B, g = np.linspace(-6, 6, 61), np.linspace(0, 1.25 * 380 * max(amp, 0.2), 201)
-    ic = amp * (120 + 260 * np.exp(-((side * (B - 0.3) - (shear if whole else shear * amp)) / 2.6) ** 2)) + rng.normal(0, 1, 61)
-    V = np.where(g > ic[:, None], 0.12 * g, 0) + rng.normal(0, 0.3, (61, 201))
+    B, g = np.linspace(-6, 6, nB), np.linspace(0, top or 1.25 * 380 * max(amp, 0.2), 201)
+    ic = amp * (120 + 260 * np.exp(-((side * (B - 0.3) - (shear if whole else shear * amp)) / 2.6) ** 2)) + rng.normal(0, 1, nB)
+    V = np.where(g > ic[:, None], 0.12 * g, 0) + rng.normal(0, 0.3, (nB, 201))
     it = _Run(run, T_K, m=_grid(B * 1e-3, side * g * 1e-6, side * V * 1e-6, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"), name=f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_{T_K}K", cond="field")
     it.info.mode_short, it.info.is_2d, it.info.ranges = "B⊥×I→V", True, {"y_field": (-6e-3, 6e-3, [-6e-3, 6e-3]), "appl_current": (min(0.0, side * 5e-4), max(0.0, side * 5e-4), [0, side * 5e-4])}
     return it
@@ -11360,15 +11365,148 @@ def check_follow_v2213():
     for name, its in (("有", [_two_ic(23, 1, 61, h=20.0)[0], _two_ic(24, -1, 62, h=20.0)[0]]), ("沒有", _pair_maps())):
         r = _run_page("二極體效應 JDE", its, jde_eta=True)
         axs = [ax for ax in r.fig_.axes if any(w in ax.get_title() + ax.get_ylabel() for w in ("超導範圍", "不對稱多少", "η"))]
-        light = [ln for ax in axs for ln in ax.lines if ln.get_alpha() == 0.3]
+        light = [ln for ax in axs for ln in ax.lines if getattr(ln, "_lta_pale", False)]
         solid = [ln for ln in axs[0].lines if ln.get_alpha() is None and ln.get_linestyle() == "-" and len(ln.get_xdata()) > 20]
         pale[name] = len(light)
-        assert (len(light) == 3) == (name == "有") == any("淡色 = 只有一邊" in ax.get_title() for ax in axs), (name, len(light), [ax.get_title() for ax in axs])
+        told = [[t.get_text() for t in (ax.get_legend().get_texts() if ax.get_legend() else ())].count("淡色：只有一邊先跳一小步") for ax in axs]
+        assert (len(light) == 3) == (name == "有") and told == ([1, 1, 1] if light else [0, 0, 0]), (name, len(light), told)      # 每一張的圖例都寫一次淡色是什麼（v2.216.0）
+        top = r.fig_.axes[0]
+        opened = [ln for ln in top.lines if getattr(ln, "_lta_hollow", False)]
+        assert bool(opened) == (name == "有") and ("jde_pale" in r.hide_aux) == (name != "有"), (name, len(opened), r.hide_aux)
         if light:
-            both = np.isfinite(np.vstack([light[0].get_ydata(), solid[0].get_ydata()])).any(axis=0)
-            need = np.array([row[4] != "" for row in r.export["dI_vs_B"][1]])
-            assert need.sum() > 40 and both[need].all(), (need.sum(), both.sum())
+            two_ = sum(len(ln.get_xdata()) for ln in opened)                  # 空心 = 先跳的那一小步：和匯出的表同樣多點
+            assert two_ == sum(row[-1] == "yes" and row[3] != "" for row in r.export["two_Ic"][1]) > 20, (two_, sum(row[-1] == "yes" for row in r.export["two_Ic"][1]))
+            off = _run_page("二極體效應 JDE", its, jde_eta=True, jde_pale=False)
+            assert off.cards == r.cards and off.text == r.text and not any(ln.get_alpha() == 0.3 or getattr(ln, "_lta_hollow", False) for ax in off.fig_.axes for ln in ax.lines), "關掉：只有樣子變，數字不變"
+            from .gui import legendhide as LH
+            name_ = solid[0].get_label()
+            LH.apply(axs[0], [name_])
+            assert not solid[0].get_visible() and not light[0].get_visible(), "圖例點一下那條線：淡的那幾段跟著藏"
+            LH.apply(axs[0], ["淡色：只有一邊先跳一小步"])
+            assert solid[0].get_visible() and not light[0].get_visible(), "點「淡色…」：只留兩邊同一種的"
+            LH.apply(axs[0], [])
+            drawn = {round(float(x_), 6) for ln in (light[0], solid[0]) for x_, y_ in zip(*ln.get_data()) if np.isfinite(y_)}
+            need = {round(float(row[1]), 6) for row in r.export["dI_vs_B"][1] if row[4] != ""}
+            assert len(need) > 40 and need == drawn, (len(need), len(drawn), sorted(need ^ drawn)[:6])      # 一個都不能少，也不能多出沒有的
+    two = _run_page("二極體效應 JDE", [_two_ic(23 + k, s, 61 + k, h=20.0)[0] for k, s in enumerate((1, -1, 1, -1))])      # 兩對：表格那一段不能把開關藏掉
+    assert "jde_pale" not in two.hide_aux and [t.get_text() for t in two.fig_.axes[1].get_legend().get_texts()].count("淡色：只有一邊先跳一小步") == 1, two.hide_aux
     return f"不對稱跟著 Ic：自己的磁場 {out['自己的磁場']}（真的 2）、一起縮放 {out['一起縮放']}（真的 1）；三個溫度、沒有不對稱的不給；只有一邊先跳的畫淡，其他的圖不變"
+
+
+def check_gapless_v2216(db=None, runs=None):
+    """v2.216.0（使用者 2026-12-31「移除跳點後 還是要把整個數據連起來」）：刪掉的、描不到的那幾個磁場，線直接接到下一點；1D 移除的跳點也是。
+    不能多畫出沒有的點、不能改到數字；電流沒掃到 Ic 的磁場、一大段沒有量到的照舊斷開。"""
+    from .analysis2d import ic_overlay as O, ic_trace as T
+    from .core import gapless as GL, limits as LM, spikes as SP
+    from .core.registry import defaults_for, load_analyses
+    from matplotlib.figure import Figure
+    nan = np.nan
+    x = np.arange(100.0)
+    y = np.where(np.isin(x, [7, 40, 41, 42, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]), nan, x)
+    got = lambda *a, **k: GL.join(*a, **k)[1]      # noqa: E731
+    broken = lambda v: int(np.sum(~np.isfinite(v)))      # noqa: E731
+    assert broken(got(x, y)) == 1 and len(got(x, y)) == 86, "11 個連著沒有的留著斷開，其他接起來"
+    assert broken(got(x, y, gone=~np.isfinite(y))) == 0 and broken(got(x, y, stop=x == 41)) == 2 and broken(got(x, y, small=False)) == 3
+    assert np.array_equal(got(x, x), x) and len(got(x, np.full(100, nan))) == 100 and np.array_equal(got(x[:5], np.array([nan, 1, nan, 3, nan])), [nan, 1, 3, nan], equal_nan=True)
+    coarse = np.arange(-15, 16.0, 1.0)                                          # 掃得很粗（一格 1 mT）：少兩個磁場也接
+    assert broken(got(coarse, np.where(np.isin(coarse, [3, 4]), nan, coarse))) == 0 and broken(got(coarse, np.where(np.isin(coarse, [3, 4, 5]), nan, coarse))) == 1
+
+    def lines(r):
+        """每一條線 →（斷幾處, 最長的一段是幾格, 有幾個點）。"""
+        out = []
+        for ax in r.fig_.axes:
+            for ln in ax.lines:
+                u, v = (np.asarray(w, float) for w in ln.get_data())
+                if ln.get_linestyle() in ("None", "") or len(u) < 10 or getattr(ln, "_lta_pale", False) or ln.get_linestyle() == ":" or getattr(ln, "lta_owner_label", None):
+                    continue
+                k = np.flatnonzero(np.isfinite(v))
+                step = np.abs(np.diff(u[k]))
+                out.append((int((np.diff(k) > 1).sum()), float(step[np.diff(k) == 1].max() / np.median(step)) if len(k) > 2 else 0.0, len(k)))
+        return out
+    # 自己刪掉的：I⁺ 連著九個磁場、I⁻ 兩個
+    its = [_grow(20 + k, s, 1.2, 1.0, 0.3) for k, s in enumerate((1, -1))]
+    kill = ", ".join([T.point_id(20, 1, r, "v", False) for r in range(20, 29)] + [T.point_id(21, -1, r, "v", False) for r in (40, 41)])
+    for page, key in (("二極體效應 JDE", "ΔI 最大"), ("描出隨磁場變的 Ic", None)):
+        r, all_ = _run_page(page, its, tr_exclude=kill), _run_page(page, its)
+        got_, whole = lines(r), lines(all_)
+        assert got_ and all(n == 0 for n, _f, _k in got_) and max(f for _n, f, _k in got_) > 8, (page, got_)
+        assert len(got_) == len(whole) and 9 in [b[2] - a_[2] for a_, b in zip(got_, whole)] and all(b[2] >= a_[2] for a_, b in zip(got_, whole)), (page, "刪掉的點不能畫回來", got_, whole)
+    # 電流沒掃到 Ic 的磁場：一小段（細格子的 4 %）也不能接過去，連過去會看起來比較小
+    cut = [_grow(20 + k, s, 1.2, 1.0, 0.3, nB=241, top=382.0) for k, s in enumerate((1, -1))]
+    far = [int(LM.past(it, {}, s, np.asarray(it.map2d().slow.values, float)[:, 0]).sum()) for it, s in zip(cut, (1, -1))]
+    assert all(4 <= n < 12 for n in far), far
+    for page, kw in (("二極體效應 JDE", {}), ("描出隨磁場變的 Ic", {"tr_by": T.BY[2]}), ("正負對折 2D", {}), ("切換電流 Ic vs B（磁場）", {}), ("多筆 Ic(B)", {"style": O.STYLES[1]})):
+        got_ = lines(_run_page(page, cut, **kw))
+        assert max(f for _n, f, _k in got_) < 3.5 and sum(n_ for n_, _f, _k in got_) >= 1, (page, far, got_)
+    # 1D：移除的點，每一個功能的曲線都接起來；放回去和原本一樣
+    tried = 0
+    if db is not None:
+        ids = runs["iv"][:2]
+        ch = _items(db, ids)[0].curve().y.name
+        keep = {k: {c: set(v) for c, v in q.items()} for k, q in SP.SPIKES.items()}
+        try:
+            for on in (True, False):
+                for i in ids:
+                    SP.toggle(i, ch, range(300, 306), on=on)
+                items = _items(db, ids)
+                for a in load_analyses()["1D"]:
+                    if not all(a.accepts(it.info) for it in items):
+                        continue
+                    p = defaults_for(a)
+                    p.update({k: v for k, v in overrides(a).items() if k in p})
+                    fig = Figure(figsize=(8, 6))
+                    try:
+                        if a.compute is not None:
+                            p["_data"] = a.compute(items, dict(p), lambda *q, **k: None)
+                        a.func(fig, items, p)
+                    except Exception:                                            # 這組資料畫不出來：別的測試在看
+                        continue
+                    for ax in fig.axes:
+                        for ln in ax.lines:
+                            u, v = (np.asarray(w, float) for w in ln.get_data())
+                            if ln.get_linestyle() in ("None", "") or len(u) < 50 or len(u) != len(v):
+                                continue
+                            ok = np.isfinite(u) != np.isfinite(v)
+                            assert not ok.any(), (a.name, "線斷在移除的點", int(ok.sum()), on)
+                    tried += 1
+        finally:
+            SP.SPIKES.clear()
+            SP.SPIKES.update(keep)
+        assert tried > 20, tried
+    return f"刪掉九個磁場的線接起來、沒有多出點；{far[0]} 個磁場沒掃到的照舊斷開；1D {tried} 張都沒有斷在移除的點"
+
+
+def check_style_told_v2216():
+    """v2.216.0（使用者 2026-12-31「為何數據點部分是淺色的」）：圖上有一段一段的淡色、空心、細線，圖例一定要寫是什麼。每一種都畫出來看，拿掉圖例的說明要抓得到。"""
+    from .analysis2d import ic_overlay as O, ic_trace as T
+    from .axischeck import untold
+    from .core import stylekey as SK
+    spiky = lambda x, y: (x, y + np.where(np.random.default_rng(1).random(x.size) < 0.02, 0.4 * np.abs(y).max() * np.where(np.arange(x.size) % 2, 1, -1), 0))      # noqa: E731
+    four = lambda: [_grow(20 + k, s, 1.2, 1.0 + 0.03 * (k > 1), 0.3) for k, s in enumerate((1, -1, 1, -1))]      # noqa: E731
+    noisy = lambda s, B, I, V: (B, I, V + np.random.default_rng(1).normal(0, 4e-5, V.shape))      # noqa: E731
+    step = lambda: [_two_ic(23, 1, 61, h=20.0)[0], _two_ic(24, -1, 62, h=20.0)[0]]      # noqa: E731
+    pages = [("二極體效應 JDE", step, {"jde_eta": True}, "淡色："), ("二極體效應 JDE", step, {}, "空心："), ("二極體效應 JDE", four, {"jde_avg": True}, "細線："), ("描出隨磁場變的 Ic", four, {"jde_avg": True}, "細線："),
+             ("多筆 Ic(B)", four, {"jde_avg": True, "style": O.STYLES[1]}, "細線："), ("描出隨磁場變的 Ic", lambda: _pair_maps(noisy), {"tr_by": T.BY[1]}, "空心："),
+             ("霍爾 R_xy", lambda: _made_hall(spiky), {}, "淡的點："), ("降溫曲線 R(T)", lambda: _made_rt(spiky), {}, "空心："), ("轉移曲線 FET", lambda: _made_fet(spiky), {}, "空心：")]
+    caught, add = 0, SK.add
+    for page, make, kw, word in pages:
+        its = make()
+        r = _run_page(page, its, **kw)
+        said = [t.get_text() for ax in r.fig_.axes if ax.get_legend() for t in ax.get_legend().get_texts()]
+        assert any(t.startswith(word) for t in said) and not untold(r.fig_), (page, word, said, untold(r.fig_))
+        for ax in r.fig_.axes:                                                  # 一張圖、一種只寫一次，排在最後面
+            t_ = [t.get_text() for t in ax.get_legend().get_texts()] if ax.get_legend() else []
+            mine = [k for k, t in enumerate(t_) if re.match("淡色：|淡的點：|空心：|細線：", t)]
+            assert len(mine) == len({t_[k] for k in mine}) and mine == list(range(len(t_) - len(mine), len(t_))), (page, t_)
+        SK.add = lambda ax: 0
+        try:
+            caught += bool(untold(_run_page(page, its, **kw).fig_))
+        finally:
+            SK.add = add
+    assert caught >= 7, caught
+    clean = [_run_page(p, _pair_maps()) for p in ("二極體效應 JDE", "描出隨磁場變的 Ic", "多筆 Ic(B)")] + [_run_page("霍爾 R_xy", _made_hall(), antisym=False), _run_page("降溫曲線 R(T)", _made_rt())]
+    assert not [t.get_text() for r in clean for ax in r.fig_.axes if ax.get_legend() for t in ax.get_legend().get_texts() if re.match("淡色|淡的|空心|細線", t.get_text())], "沒有的時候一個字都不能多"
+    return f"{len(pages)} 種畫得不一樣的點，圖例都寫了是什麼（拿掉說明，抓得到 {caught} 種）；沒有問題的資料不多寫"
 
 
 def check_controls_v2213():
@@ -13495,7 +13633,7 @@ def check_average_v2196():
     k = head.index("I+ + I- +- (uA)")
     before_ = [w[k] for w in before.export["dI_vs_B"][1] if w[k] != ""]
     assert np.median([w[k] for w in rows if w[k] != ""]) < 0.9 * np.median(before_), "± 要變小"
-    assert sum(ln.get_alpha() == 0.4 for ln in fig.axes[0].lines) == 4, "細線 = 原本的每一張"
+    assert sum(ln.get_alpha() == 0.4 and len(ln.get_xdata()) > 0 for ln in fig.axes[0].lines) == 4, "細線 = 原本的每一張"
     # 點平均的那一點 → 刪掉離得最遠的那一張的那一點，平均回到另一張
     bad = maps(60, 1e-6) + maps(64, 1e-6)
     I = np.abs(bad[2].m.fast.values[0])
@@ -13846,7 +13984,7 @@ def check_ic_trace():
     f, r = go([up, dn])
     ov = [ax for ax in f.axes if ax.get_ylabel().startswith("Ic")]
     assert [ax.get_title() for ax in ov] == ["照 dV/dI 的峰", "照原始的 V"] and all("I < 0 翻成正的" in ax.get_legend().get_texts()[1].get_text() for ax in ov)
-    assert all(np.nanmin(ln.get_ydata()) > 0 for ax in ov for ln in ax.get_lines()), "都畫成正的"
+    assert all(np.nanmin(ln.get_ydata()) > 0 for ax in ov for ln in ax.get_lines() if len(ln.get_ydata())), "都畫成正的"
     cards = dict(r.cards)
     assert 140 <= abs(float(cards["差最多"].split()[0].replace("−", "-"))) <= 158 and abs(float(cards["中心 B₀"].split()[0]) - B0) < 0.1 and cards["磁場反過來差"].startswith("<"), r.cards
     assert r.text.count("反過來就疊得起來") == 2 and "不隨磁場變的橫線，沒有描" in r.text and "描到" in r.text, r.text
@@ -13894,7 +14032,7 @@ def check_ic_trace():
     by = {ax.get_title(): ax for ax in f.axes}
     over = by["照 dV/dI 的峰"]
     said = [t_.get_text() for t_ in over.get_legend().get_texts()]      # v2.174.0：最上面兩項是線的樣子；一組一行，寫是哪幾筆
-    assert said == ["I > 0", "I < 0 翻成正的", "1.6 K (40 / 41)", "2.1 K (42 / 43)", "2.6 K (44 / 45)", "3.1 K (46 / 47)"], said
+    assert said[:6] == ["I > 0", "I < 0 翻成正的", "1.6 K (40 / 41)", "2.1 K (42 / 43)", "2.6 K (44 / 45)", "3.1 K (46 / 47)"] and said[6:] in ([], ["空心：用原始的 V 補的"]), said
     drawn = [(ln.get_color(), ln.get_linestyle()) for ln in own(over)]
     assert [ls_ for _c, ls_ in drawn] == ["-", "--"] * 4 and len({c_ for c_, _l in drawn}) == 4 and all(drawn[k][0] == drawn[k + 1][0] for k in (0, 2, 4, 6)), \
         ("一個溫度一個顏色，實線正、虛線負", drawn)
@@ -13968,7 +14106,7 @@ def check_ic_trace():
         its[-1].info = type("I", (), dict(exp_name=f"IV vs By, BG_26={vg}V, TG_10=5V", mode_short="", run_id=60 + k))()
     f, r8 = go(its)
     assert [q[:2] for q in r8.export["Ic_summary"][1]] == [[-10.0, "60 / 63"], [0.0, "61 / 64"], [20.0, "62 / 65"]] and r8.export["Ic_summary"][0][0] == "V_BG (V)", r8.export["Ic_summary"]
-    assert [t_.get_text() for t_ in f.axes[0].get_legend().get_texts()][2:] == ["BG −10 V (60 / 63)", "BG 0 V (61 / 64)", "BG 20 V (62 / 65)"] and f.axes[2].get_xlabel() == "V_BG (V)"
+    assert [t_.get_text() for t_ in f.axes[0].get_legend().get_texts()][2:5] == ["BG −10 V (60 / 63)", "BG 0 V (61 / 64)", "BG 20 V (62 / 65)"] and f.axes[2].get_xlabel() == "V_BG (V)"
     # v2.167.0：別的功能的「切換電流怎麼找」也能用這條線（有一直不動的橫線時，斜率最大的是那條橫線）；手動改過的也算；中心照這條線
     from .analysis2d import _common as C, dynes_fulton as DF, ic_overlay as OV, mirror2d as MR, switching as SW
     by2 = {x.func: x for lst in load_analyses().values() for x in lst}
@@ -14460,8 +14598,9 @@ def check_lockin3():
     try:
         fs0 = Figure()
         rs0 = L3.lockin3(fs0, [Item(ds_sp, "30 mK", "C0")], p3)
-        yv = fs0.axes[1].get_lines()[0].get_ydata()
-        assert np.isnan(yv[100]) and np.isnan(yv[500]) and "移除了 2 個跳點" in rs0.text
+        ln_ = fs0.axes[1].get_lines()[0]
+        yv = np.asarray(ln_.get_ydata(), float)
+        assert np.isfinite(yv).all() and len(yv) == len(np.unique(ln_.get_xdata())) == len(Rsp) - 2 and "移除了 2 個跳點" in rs0.text, len(yv)      # v2.216.0：拿掉的點不畫，線直接接過去
         assert any(t_.startswith("⌫ 自動找跳點") for t_, _f in rs0.actions), [t_ for t_, _f in rs0.actions]
         _er = [e for e in erasable_of(fs0) if e[2] == "meas_voltage_Lockin1"]
         assert _er and len(_er[0][5]) == len(Rsp), "lock-in 三張的 dV/dI 沒交給橡皮擦"
@@ -17081,7 +17220,7 @@ def check_field_dirs(db_path):
         assert "B_c" in axr.get_xlabel() and len(axr.lines) == 3 and "B_c ≈" in res.text, res.text
         for ln in axr.lines:                                   # 掃描範圍超過 B_c：橫軸超過 ±1；正常態那幾列沒有 Ic
             x, y = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
-            assert 1.0 < np.nanmax(np.abs(x)) < 10 and np.isnan(y).any() and np.isfinite(y).any(), \
+            assert 1.0 < np.nanmax(np.abs(x)) < 10 and 5 < np.isfinite(y).sum() < 41, \
                 (ln.get_label(), np.nanmax(np.abs(x)))
     finally:
         M.FIELD_HOLDER = keep
@@ -18130,6 +18269,144 @@ def check_textfit():
     long_ = "C:/" + "a" * 60
     assert "".join(wrap_lines(long_, 20, size)) == long_, "一整塊比整行寬的（路徑）只好切開，字不能少"
     return f"{n} 種寬度：不切開英文字和數字、標點不在行首、最後一行不落單；放不下加「…」"
+
+
+def check_ui_parts_v2216():
+    """v2.216.0（使用者 2026-12-31 的影片：介面設計的技巧）不開視窗就看得出來的部分：標題、滑鼠提示每一行差不多長（字一個都不能少、行數不變）；
+    搜尋「T=0.35|0.8」；「只看」那一列有哪些值、點了之後搜尋框的字；陰影的深淺；起始頁大小卡放得下；灰色圖框的位置。"""
+    from types import SimpleNamespace as NS
+    from .core import runfilter as RF
+    from .core.textfit import _NO_END, _NO_START, even_lines, is_wide, wrap_lines
+    from .gui import condchips as CC, edges as EDG, skeleton as SK, startpage as SP, theme as T
+    size = lambda t: sum(2 if is_wide(c) else 1 for c in t)      # noqa: E731
+    # ① 每一行差不多長：和以前的分行比，行數一樣、字一樣、不會超出、標點不在行首，最短的那一行只會變長
+    n = better = 0
+    for t in ("點一下「只看選取」：清單只列選取的 run，檢查有沒有選錯（取消選取的還留著，可以再選回來）", "同一個磁場，電流往前和往後撐得住的量不一樣大，就像二極體。這張圖把兩邊的差單獨畫出來。",
+              "選了 4 筆，可是 run 31 的電流沒有掃到 Ic（90 μA 還是 0 V），這一筆不會畫出來"):
+        for width in range(26, 80, 3):
+            old, new = wrap_lines(t, width, size), even_lines(t, width, size)
+            if len(old) > 4:
+                assert new == old, "長的說明照舊"
+                continue
+            assert len(new) == len(old) and max(map(size, new)) <= width and "".join(new).replace(" ", "") == t.replace(" ", ""), (width, new)
+            assert all((k == 0 or q[0] not in _NO_START) and (k == len(new) - 1 or q[-1] not in _NO_END) for k, q in enumerate(new)), (width, new)
+            if len(new) > 1:
+                n += 1
+                assert min(map(size, new)) >= min(map(size, old)) - 6, (width, old, new)
+                better += min(map(size, new)) > min(map(size, old))
+    assert n >= 25 and better > 0.7 * n, (better, n)
+    assert even_lines("短的", 30, size) == ["短的"] and even_lines("第一段\n第二段", 30, size) == ["第一段", "第二段"]
+    # ② 其中一個就算：溫度計自己會抖（2.401 K 也是 2.4）；看不懂的說是哪一個
+    c = RF.value_condition("T=0.35|0.8|2.4")
+    assert [t for t in (0.35, 0.3502, 0.36, 0.8, 0.81, 2.4, 2.401, 2.41) if c.match("", t)] == [0.35, 0.3502, 0.8, 2.4, 2.401]
+    assert RF.value_condition("BG=-5｜5").match("IV, BG_26=-5V, I=1e-9") and not RF.value_condition("BG=-5|5").match("IV, BG_26=0V, I=1e-9")
+    assert RF.value_condition("T=0.35|8o") is None and "8o" in RF.token_problem("T=0.35|8o") and RF.token_problem("T=0.35|0.8") is None
+    # ③「只看」那一列：兩個以上不同的值才有；點了再點回來是原本的字；別的條件留著；每一種選法列出來的筆數都對
+    runs = [NS(run_id=k, exp_name=f"IV_I+_1, V+_2, V-_3, I-_4, T_{t:g}K{b}{g}", T_K=t * (1 + 2e-4 * (k % 3))) for k, (t, b, g) in enumerate(
+        [(t, b, g) for t in (0.35, 0.8, 1.6) for b in ("", ", By_-2.5mT", ", By_3mT") for g in (", BG_26=5V", ", BG_26=-20V")])]
+    got = CC.facets(runs)
+    assert [(k, [(v, s, m) for v, s, m in vals]) for k, _n, vals in got] == [("T", [("0.35", "0.35 K", 6), ("0.8", "0.8 K", 6), ("1.6", "1.6 K", 6)]),
+                                                                                     ("By", [("-2.5mT", "−2.5 mT", 6), ("3mT", "3 mT", 6)]), ("BG", [("-20", "−20 V", 9), ("5", "5 V", 9)])], got
+    assert CC.facets(runs[:1]) == [], "只有一種的不用列"
+    hits = lambda text: [r.run_id for r in runs if all(RF.value_condition(q).match(r.exp_name, r.T_K) for q in text.split())]      # noqa: E731
+    for key, _name, vals in got:
+        for pick in range(1, 2 ** len(vals)):
+            text, want = "", {v for k, (v, _s, _m) in enumerate(vals) if pick >> k & 1}
+            for v in sorted(want):
+                text = CC.toggled(text, key, vals, v)
+            assert CC.chosen(text, key, vals) == want and len(hits(text)) == sum(m for v, _s, m in vals if v in want), (key, want, text)
+            for v in sorted(want):
+                text = CC.toggled(text, key, vals, v)
+            assert text == "", text
+    temps = got[0][2]
+    assert CC.toggled("I+_1 By=3mT T=0.3..1", "T", temps, "1.6") == "I+_1 By=3mT T=0.35|0.8|1.6" and CC.toggled("By=3mT T=0.35|0.8", "T", temps, "0.8", only=True) == "By=3mT T=0.8"
+    # ④ 陰影：越靠邊越深、最裡面看不出邊界；深色版面也看得到
+    lum = lambda c: sum(int(c[k:k + 2], 16) for k in (1, 3, 5))      # noqa: E731
+    for bg, dark in (("#ffffff", False), ("#eef3f5", False), ("#182428", True)):
+        q = [lum(c) for c in EDG.tones(bg, 16, dark)]
+        assert q == sorted(q, reverse=True) and lum(bg) - q[0] <= 3 and lum(bg) - q[-1] >= (45 if not dark else 35), (bg, lum(bg), q)
+    # ⑤ 起始頁的大小卡：放得下才用；加起來不超出
+    used = 0
+    for w in range(500, 2300, 150):
+        for h in range(300, 1400, 130):
+            for k in range(1, 7):
+                lay = SP.bento(T.px(w), T.px(h), k)
+                assert (lay is None) or (w >= 700 and h >= 400)
+                if lay:
+                    big, small, tall, cols, rows = lay
+                    used += 1
+                    assert cols * rows >= k and big + cols * (small + T.px(SP.GAP)) <= T.px(w) - T.px(36) and rows * tall + (rows - 1) * T.px(SP.GAP) + T.px(180) <= T.px(h) and small >= T.px(120), (w, h, k, lay)
+    assert used > 100 and SP.bento(T.px(900), T.px(700), 0) is None
+    # ⑥ 灰色的圖框：照上次的排法；沒看過的一張；排在看不到的地方的不畫
+    app = NS(gui_settings={"frames": {"甲": [600, [[0.1, 0.6, 0.8, 0.3], [0.1, 0.1, 0.8, 0.3]]], "長的": [2400, [[0.1, 0.8, 0.8, 0.15], [0.1, 0.1, 0.8, 0.15]]], "壞的": "x"}})
+    W, H = T.px(1000), T.px(600)
+    a, b = SK.layout(app, "甲", W, H)
+    assert abs(a[1] - 0.1 * H) < 1 and abs(b[1] - 0.6 * H) < 1 and a[0] == b[0] == 0.1 * W and a[3] < b[1]
+    assert len(SK.layout(app, "長的", W, H)) == 1 and len(SK.layout(app, "壞的", W, H)) == len(SK.layout(app, "沒看過", W, H)) == 1
+    return f"{n} 種寬度每行差不多長（{better} 種最短的那一行變長）；「只看」每一種選法的筆數都對；大小卡 {used} 種尺寸都放得下"
+
+
+def check_days_v2216():
+    """v2.216.0（使用者 2026-12-31「量測數據我希望可以用日期區分」）：清單左邊的日期、📅 月曆，不開視窗看得出來的部分——連著的同一天接成一塊（一列都不能少）、
+    今天／昨天／跨年怎麼寫、跨過半夜的時間、月曆的格子、顏色深淺、選一段日子。"""
+    import calendar as cal
+    from datetime import date, timedelta
+    from types import SimpleNamespace as NS
+    from .gui import calendar_ui as CU, dayrail as DR
+    from .gui.app_runs import RunsMixin
+    today = date(2026, 3, 2)
+    days = ["2025-12-31"] * 2 + ["2026-02-28"] * 3 + ["2026-03-01"] + ["2026-03-02"] * 4 + ["2026-03-01"] + [""]
+    got = DR.blocks(days)
+    assert [(d, b - a) for d, a, b in got] == [("2025-12-31", 2), ("2026-02-28", 3), ("2026-03-01", 1), ("2026-03-02", 4), ("2026-03-01", 1), ("", 1)], got
+    assert [k for _d, a, b in got for k in range(a, b)] == list(range(len(days))) and DR.blocks([]) == []
+    assert [DR.words(d, n, today) for d, n in (("2026-03-02", 4), ("2026-03-01", 1), ("2026-02-28", 3), ("", 1))] == [
+        ("今天", "3/2", "4 筆"), ("昨天", "3/1", "1 筆"), ("2/28", "週六", "3 筆"), ("—", "沒有時間", "1 筆")]
+    assert DR.words("2025-12-31", 2, today, years=True) == ("12/31", "2025", "2 筆") and DR.words("2026-03-03", 1, today)[0] == "3/3", "電腦時間不準、明天的：照寫日期"
+    run = lambda s, sec=600: NS(start=s, duration_s=sec)      # noqa: E731
+    assert DR.span_of([run("2026-02-28 09:12:00"), run("2026-02-28 13:30:00")]) == "09:12–13:40"
+    assert DR.span_of([run("2026-02-28 22:10:00"), run("2026-02-28 23:55:00", 11400)]) == "22:10–隔天 03:05" and DR.span_of([run("")]) == "" and DR.span_of([run("2026-02-28 09:12:30", 0)]) == "09:12"
+    assert [DR.short_filter(f) for f in (None, ("day", "2026-12-31"), ("span", ("2026-12-29", "2026-12-30")), ("span", ("2026-11-28", "2026-12-03")), ("days", 7))] == ["", "12/31", "12/29–30", "11/28–12/3", "7 天"]
+    n = 0
+    for y in (2024, 2025, 2026, 2027):
+        for m in range(1, 13):
+            wk = CU.weeks(y, m)
+            flat = [d for w in wk for d in w if d]
+            assert len(wk) == 6 and all(len(w) == 7 for w in wk) and [d.day for d in flat] == list(range(1, cal.monthrange(y, m)[1] + 1)), (y, m)
+            assert all(d is None or d.weekday() == k for w in wk for k, d in enumerate(w)), "星期一在最左邊"
+            n += len(flat)
+    assert n == 366 + 3 * 365
+    for most in (1, 2, 3, 7, 40):
+        lv = [CU.level(k, most) for k in range(most + 1)]
+        assert lv[0] == 0 and lv == sorted(lv) and lv[-1] == 4 and (most == 1 or lv[1] == 1), (most, lv)
+    have = [(today - timedelta(days=k)).isoformat() for k in (0, 1, 2, 5, 9)]
+    assert CU.picked(None, have) == set() and CU.picked(("days", 3), have) == set(have[:3]) and CU.picked(("day", have[3]), have) == {have[3]}
+    assert CU.picked(("span", (have[3], have[1])), have) == set(have[1:4])
+    app = NS(_date_filter=None, _all_days=lambda: [(d, 1) for d in have])
+    app.date_ok = lambda r, f: RunsMixin.date_ok(app, r, f)
+    for f in (None, ("day", have[1]), ("days", 2), ("span", (have[4], have[2]))):
+        assert {d for d in have if app.date_ok(NS(start=d + " 10:00:00"), f)} == (set(have) if f is None else CU.picked(f, have)), "清單留下來的和月曆框起來的是同樣幾天"
+    # 字和底色：每一種配色、淺色深色，小字都要 4.5：1（一開始月曆中間幾級只有 2：1，日期欄的小字 3：1）
+    from .gui import colors as CL, theme as T
+    keep, low, k = {n: getattr(T, n) for n in dir(T) if n.isupper()}, 99.0, 0
+    keep["ACCENTS"], keep["MODE_COLORS"], keep["PLOT_DARK"] = dict(T.ACCENTS), dict(T.MODE_COLORS), dict(T.PLOT_DARK)
+    try:
+        for cfg in [{}] + [{"theme_base": v} for v in CL.SWATCHES.values()] + [{"theme_preset": n} for n in CL.THEME_PRESETS] + [{"theme_base": CL.LOOK_BASE, "bg_three": False}]:
+            T.apply_theme(cfg)
+            for cat in ("1D", "2D"):
+                a = T.ACCENTS[cat]
+                pairs = [(ink, DR.tint(*c)[0]) for c in ((cat, ""), ("", cat), ("", "")) for ink in DR.tint(*c)[1:]]
+                pairs += [CU.shade(lv, a["main"])[::-1] for lv in (1, 2, 3, 4)] + [(T.MUTED, T.CARD)] + [(CL.legible(c, a["soft"]), a["soft"]) for c in (T.MUTED, a["text"])]
+                worst = min(CL.contrast(*p) for p in pairs)
+                assert worst >= 4.5 and CL.contrast(*CU.shade(0, a["main"])) >= 3, (cfg, cat, round(worst, 2))
+                assert len({CU.shade(lv, a["main"])[0] for lv in range(5)}) == 5, "五級的底色要分得出來"
+                low, k = min(low, worst), k + 1
+    finally:
+        T.ACCENTS.update(keep.pop("ACCENTS"))
+        T.MODE_COLORS.update(keep.pop("MODE_COLORS"))
+        T.PLOT_DARK.update(keep.pop("PLOT_DARK"))
+        vars(T).update({n: v for n, v in keep.items()})
+    assert CL.legible("#777777", "#ffffff", 3) == "#777777" and all(CL.contrast(CL.legible(b, b), b) >= 4.5 for b in ("#767676", "#777777", "#808080", "#ff0000", "#00ff00")), "什麼底色都找得到看得清楚的字"
+    return f"{len(got)} 塊、48 個月的格子、一段日子和清單一致；{k // 2} 種配色的小字最淡 {low:.2f}：1"
 
 
 def check_devices():
@@ -19709,6 +19986,663 @@ def run_gui_tidy(rep, timeout=60):
                 pass
             TMP.remove(d)
     rep.check("美化排版、每個溫度各一頁、對照實驗（v2.213，另外開一個視窗）", go)
+
+
+def run_gui_parts(rep, timeout=60):
+    """v2.216.0（使用者 2026-12-31 傳來的影片：介面設計的技巧，「挑可以使用的進行優化」）：捲動區的邊看得出還有東西、表捲下去表頭留著、
+    還在算的時候先畫灰色圖框（或把舊的圖變淡）、清單上面「只看」那一列、標題下面寫在左欄的哪一組、起始頁大小卡、狀態列放不下寫「…」。另外開一個小視窗，不看螢幕大小。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過介面技巧的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        import threading
+        from .analysis2d import diode as D, ic_trace as IT
+        from .core import icfit as IF
+        from .gui import condchips as CC, crumb as CB, edges as EDG, skeleton as SK, startpage as SP, textdress as TXD, theme as T
+        from .gui.app import App, prepare
+        gc.collect()
+        d = TMP.mkdtemp("lta_parts_")
+        spec = [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage", "V", ["y_field", "appl_current"])]
+
+        def more(add, rng):
+            ids = []
+            for k, t_K in enumerate((1.2, 2.4, 3.6)):
+                for s in (1, -1):
+                    m = _grow(20 + 2 * k + (s < 0), s, t_K, float(IF.ab_tunneling(np.array([t_K]), 1, 6.2)[0]), 0.5).map2d()
+                    ids.append(add("IV vs By", f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_{t_K:.2f}K, I_0_I{'+' if s > 0 else '-'}", spec, ["y_field", "appl_current", "meas_voltage"],
+                                   np.column_stack([a.values.ravel() for a in (m.slow, m.fast, m.z)])))
+            return {"warm": ids}
+        path = os.path.join(d, "X001_parts.db")
+        ids = make_db(path, extra=more)["warm"]
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        root.geometry(f"{min(T.px(1400), root.winfo_screenwidth() - 40)}x{min(T.px(980), root.winfo_screenheight() - 80)}+20+20")
+        root.deiconify()
+        app, out, hold, undo = None, [], threading.Event(), []
+
+        def pump(ok=lambda: True, what="", extra=6):
+            t = time.time()
+            while not ok():
+                if time.time() - t > timeout:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            for _ in range(extra):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+
+        def drawn():
+            pump(lambda: app._plot_job is None and app._compute_job is None, "畫圖", extra=14)
+            gui_settle(app, root)
+
+        def slow(a):
+            """這個功能算到 hold 才放行（取消照樣停得下來）。"""
+            real = a.compute
+
+            def work(items, params, progress):
+                while not hold.is_set():
+                    progress(0, len(items), "等測試放行")
+                    time.sleep(0.01)
+                return real(items, params, progress)
+            a.compute = work
+            undo.append((a, real))
+        veil = lambda: bool(app.canvas.get_tk_widget().find_withtag("lta_veil"))      # noqa: E731
+        aqua = root.tk.call("tk", "windowingsystem") == "aqua"
+        try:
+            # ① 捲動區的邊、留著的表頭：自己放一塊固定大小的文字框
+            box = tk.Frame(root, width=T.px(460), height=T.px(210))
+            box.pack_propagate(False)
+            box.place(x=0, y=0)
+            t = tk.Text(box, wrap="none", width=1, height=1, padx=10, pady=8, bg=T.TEXT_BG, relief="flat", bd=0)
+            e = EDG.attach(t, lambda *a: None, lambda *a: None, sticky=True)
+            t.pack(fill="both", expand=True)
+            TXD.setup(t, "#8a2f6b")
+            t.insert("1.0", "\n".join(["標題", "\t".join(("run", "最大 (μA)", "在 (mT)"))] + [f"{k}\t{300 + k}\t{k / 10:.1f}" for k in range(1, 31)] + ["", "下面是一句一句的說明"] + [f"第 {k} 句" for k in range(40)]))
+            t.tag_configure("tabs0", tabs=(T.px(80), T.px(190)))
+            t.tag_add("tabs0", "2.0", "32.end")
+            TXD.dress(t)
+            t.configure(state="disabled")
+
+            def seen(*sides):
+                root.update()
+                assert sorted(s for s, on in e.on.items() if on) == sorted(sides), (t.yview(), e.on)
+                assert sorted(s for s, w in e.strip.items() if w.winfo_manager()) == sorted(sides)
+            seen("bottom")
+            head = t._lta_sticky
+            at = {k: t.bbox(f"2.{k}") for k in (0, 4, 13)}                      # 表頭每一格原本的位置（run、最大、在）
+            assert head.now is None and all(at.values()), at
+            t.yview_scroll(6, "units")
+            seen("top", "bottom")
+            assert head.clip is not None and head.clip.winfo_manager() and head.inner.get("1.0", "end-1c") == t.get("2.0", "2.end")
+            for k, b in at.items():
+                x = head.inner.bbox(f"1.{k}")[0] + head.inner.winfo_rootx() - t.winfo_rootx()
+                assert abs(x - b[0]) <= 1, f"留著的表頭第 {k} 個字歪了 {x - b[0]} 像素"
+            assert e.strip["top"].winfo_rooty() >= head.clip.winfo_rooty() + head.clip.winfo_height() - 2, "陰影在表頭下面"
+            before = t.yview()[0]
+            e.strip["top"].event_generate("<Button-1>")
+            root.update()
+            assert t.yview()[0] < before, "點陰影捲一頁"
+            t.yview("33.0")                                                     # 表捲完了：表頭不留
+            root.update()
+            assert head.now is None and not head.clip.winfo_manager() and e.gap == 0
+            t.yview_moveto(1.0)
+            seen("top")
+            assert "".join(t.get("1.0", "end").split()).startswith("標題run最大"), "留著的表頭只是蓋上去的，文字框裡的字不變"
+            box.destroy()
+            # 動態島：展開之後換字（3/8 → 4/8）直接換，不要每換一次就空白一下（以前每一次都重跑展開的動畫，算的時候一直閃）
+            from .gui.island import Island
+            isl = Island(root, animate=True)
+            isl.cv.place(x=0, y=0)
+            isl.shown = True
+            words = lambda: [isl.cv.itemcget(k, "text") for k in isl.cv.find_all() if isl.cv.type(k) == "text"]      # noqa: E731
+            isl.busy(1, 8, "描線 run 27")
+            t0 = time.time()
+            while isl._anim_job is not None and time.time() - t0 < timeout:
+                root.update()
+                time.sleep(0.004)
+            assert words() == ["描線 run 27　1/8"], words()
+            for k in range(2, 8):
+                isl.busy(k, 8, f"描線 run {26 + k}{'（重掃）' if k == 5 else ''}")
+                assert words() == [isl.text] and isl._anim_job is None and f"{k}/8" in isl.text, (k, words())
+            isl.busy(None)
+            isl.stop()
+            isl.cv.destroy()
+            # ② 狀態列、主畫面
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            app._small_screen = lambda: False                                   # 每台電腦的螢幕不一樣大：這裡看的是「夠高的時候」
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            app.status("一段很長的訊息，" * 60)
+            pump()
+            lab = app._status_lab
+            assert app.status_var.get().endswith("，") and (lab.cget("text").endswith("…") or lab.winfo_width() <= 20), "放不下寫「…」，完整的還在（矮的視窗沒有這一列）"
+            app.status("短的")
+            pump()
+            assert lab.cget("text") == "短的"
+            # ③ 起始頁：放得下用大小卡、放不下照舊；第一顆按鈕都是「看最新的一筆」；都不超出
+            for w, h, big in ((1100, 700, True), (560, 360, False)):
+                host = tk.Frame(root, width=T.px(w), height=T.px(h), bg=T.CARD)
+                host.pack_propagate(False)
+                host.place(x=0, y=0)
+                root.update_idletasks()
+                f, btns = SP.build_db(app, host)
+                f.place(x=0, y=0)
+                root.update_idletasks()
+                assert bool(getattr(f, "_lta_bento", None)) == big and "看最新的一筆：run " in btns[0].cget("text"), (w, h, btns[0].cget("text"))
+                if big:
+                    assert f.winfo_reqwidth() <= T.px(w) and f.winfo_reqheight() <= T.px(h), (w, h, f.winfo_reqwidth(), f.winfo_reqheight())
+                    assert len(btns) == 1 + min(len(SP.kinds(app)), 6), len(btns)
+                    pic = lambda x: getattr(x, "image", None) is not None or any(pic(c) for c in x.winfo_children())      # noqa: E731
+                    pump(lambda: pic(f), "最新一筆的小圖")
+                host.destroy()
+            # ④ 還沒有圖：灰色圖框（照上次的排法）；算好就換成真的圖
+            assert app._open_card is not None and app._crumb.winfo_manager() == "", "還沒有圖：不寫位置"
+            jde, trace = (next(a for a in app.analyses["2D"] if a.name == n) for n in (D.NAME, IT.NAME))
+            for a in (jde, trace):
+                slow(a)
+            app.select_run_ids(ids[:2])
+            app.features.select(D.NAME)
+            pump(lambda: app.__dict__.get("_skel") is not None, "灰色的圖框")
+            assert app._skel[0] == "frame" and app._skel[1].winfo_manager() and not veil()
+            hold.set()
+            drawn()
+            assert app.__dict__.get("_skel") is None and app.result is not None and D.NAME in app.gui_settings["frames"], "畫好就拿掉、記得排法"
+            n_box = len(app.gui_settings["frames"][D.NAME][1])
+            assert n_box >= 2 and len(SK.layout(app, D.NAME, 4000, 10 ** 5)) == n_box
+            # ⑤ 換功能：舊的圖變淡；取消 → 恢復；同一張圖只改參數 → 不動；先畫了一部分 → 這一次不再蓋
+            text = app.text.get("1.0", "end")
+            hold.clear()
+            app.features.select(IT.NAME)
+            pump(lambda: app.__dict__.get("_skel") is not None, "舊的圖變淡")
+            assert app._skel[0] == "veil" and veil() != aqua and app.text.tag_ranges("stale") and app.text.get("1.0", "end") == text
+            app._cancel_busy()
+            pump(lambda: app.__dict__.get("_skel") is None, "取消後恢復")
+            assert not veil() and not app.text.tag_ranges("stale")
+            hold.set()
+            app.plot()
+            drawn()
+            hold.clear()
+            app.plot()
+            pump(lambda: bool(app.progress_bar.winfo_manager()), "進度條")
+            assert bool(app.draw_lab.cget("text")) != bool(app.island.shown and app.island.text), "進度只寫一個地方"
+            assert SK.want(app) == "" and SK.show(app) == "" and app.__dict__.get("_skel") is None and not veil(), "同一張圖：不蓋"
+            SK.drop(app, partial=True)
+            SK.arm(app)
+            assert app.__dict__.get("_skel_job") is None, "已經先畫了一部分"
+            hold.set()
+            drawn()
+            for a, real in undo:
+                a.compute = real
+            undo.clear()
+            # ⑥ 標題下面寫在左欄的哪一組；選單和左欄同一份；點別的就換過去
+            cmap = next(a for a in app.analyses["2D"] if a.name.startswith("色圖（量測值）"))
+            app.features.select(cmap.name)
+            drawn()
+            assert app._crumb.cget("text") == "磁場 › 看圖 ▾" and app._crumb.winfo_manager(), app._crumb.cget("text")
+            rows, tiles = CB.groups(app), app._feature_tiles()
+            assert rows[0][0] == "看圖" and sum(len(v) for _g, v in rows) == len(tiles) and [cmap.name in d["names"] for d in rows[0][1] if d["on"]] == [True]
+            m = CB.menu(app)
+            assert len(m._lta_subs) == len(rows) - 1 and sum(s.index("end") + 1 for s in m._lta_subs) + len(rows[0][1]) == len(tiles)
+            m.destroy()
+            # ⑦「只看」：點一個只列那幾筆、再點一個一起列、清掉就回來；參數區自己有溫度那一列的頁面不重複，清單的位置不變
+            key, _name, vals = CC.facets(app._visible_runs(search=False))[0]
+            hot = [v for v, _s, _n in vals if v in ("1.2", "2.4", "3.6")]
+            assert key == "T" and len(hot) == 3 and app._cond_row.winfo_manager() and app._cond_pills, (key, vals)
+            y0, every = app._tree_frame.winfo_y(), app.tree.get_children()
+            first = next(iter(app._cond_lab), None)
+            if first is not None:
+                app._cond_lab[first].event_generate("<Button-1>")
+                pump()
+                assert app.filter_var.get() == f"T={first}" and 0 < len(app.tree.get_children()) < len(every)
+                app.filter_var.set("")
+                pump()
+            mm = CC.menu(app, key, vals)
+            mm.invoke([v for v, _s, _n in vals].index(hot[0]))
+            mm.destroy()
+            pump()
+            one = set(app.tree.get_children())
+            CC.press(app, key, vals, hot[1])
+            pump()
+            assert app.filter_var.get() == f"T={hot[0]}|{hot[1]}" and one < set(app.tree.get_children()) and {str(i) for i in ids[:4]} <= set(app.tree.get_children()) and str(ids[4]) not in app.tree.get_children()
+            app.filter_var.set("")
+            pump()
+            assert app.tree.get_children() == every and app._tree_frame.winfo_y() == y0, (y0, app._tree_frame.winfo_y())
+            app.features.select(D.NAME)
+            drawn()
+            assert not app._cond_pills and app._pair_bar.winfo_manager() and app._tree_frame.winfo_y() == y0, "JDE 自己有溫度那一列：不重複，清單不跳"
+            CB.go(app, next(d for d in CB.groups(app)[1][1] if not d["dim"]))
+            drawn()
+            assert app.current["2D"].name != D.NAME
+            out += [f"留著的表頭 {len(at)} 欄都對齊", f"JDE 記得 {n_box} 張圖的位置", f"選單 {len(tiles)} 個功能"]
+            return "、".join(out)
+        finally:
+            hold.set()
+            for a, real in undo:
+                a.compute = real
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+    rep.check("介面技巧：捲動的邊、留著的表頭、灰色圖框、只看、在哪一組、大小卡（v2.216，另外開一個視窗）", go)
+
+
+def _all_filtered(app, root, pump, iso, day):
+    """篩到一筆不剩時寫為什麼、點一下看全部；要看的那一筆被篩選藏起來時先回到全部（v2.216.0；以前只清搜尋框，日期、標籤藏起來的就說找不到）。"""
+    from .ai.tools import _switch_to_runs
+    from .gui import listfilter as LF, pickbar as PB
+    tree, n = app.tree, len(app._bucket_runs())
+    lab = lambda: getattr(app, "_list_none", None)      # noqa: E731
+    shown = lambda: lab() is not None and bool(lab().winfo_manager())      # noqa: E731
+    assert len(tree.get_children()) == n and not shown() and LF.active(app) == {}, LF.active(app)
+    app.set_date_filter(("day", iso(1)))
+    assert not shown(), "還有資料：不出現"
+    app.filter_var.set("T=99")
+    PB.flush(app)
+    pump()
+    txt = lab().cget("text") if shown() else ""
+    assert not tree.get_children() and f"{n} 筆" in txt and "T=99" in txt and "日期" in txt, txt
+    x, y = lab().winfo_x(), lab().winfo_y()
+    assert x >= 0 and y > 0 and x + lab().winfo_reqwidth() <= tree.winfo_width() + 2, "字要放得下"
+    lab().event_generate("<Button-1>")
+    pump()
+    assert len(tree.get_children()) == n and not shown() and app._date_filter is None and not app.filter_var.get(), "點一下：全部回來"
+    app.only_star_var.set(True)
+    app._on_mark_filter()
+    assert shown() and "⭐" in lab().cget("text")
+    LF.show_all(app)
+    assert not app.only_star_var.get() and len(tree.get_children()) == n
+    # 跳到某一筆：看得到就不動篩選，藏起來的才回到全部
+    app.set_date_filter(("day", iso(1)))
+    app.select_run_ids([int(day[1][0])])
+    assert app._date_filter == ("day", iso(1)) and tree.selection() == (day[1][0],)
+    app.select_run_ids([int(day[2][0]), int(day[2][1])])
+    assert app._date_filter is None and set(tree.selection()) == set(day[2][:2]) and "先回到全部" in app.status_var.get(), app.status_var.get()
+    app.set_date_filter(("span", (iso(1), iso(0))))
+    app.filter_var.set("T=1.5..2")
+    PB.flush(app)
+    _switch_to_runs(app, [int(day[5][0])])
+    assert app._date_filter is None and not app.filter_var.get() and tree.selection() == (day[5][0],)
+    app.set_date_filter(("day", iso(0)))
+    assert PB.select(app, [int(day[0][0]), int(day[3][0])]) == [int(day[0][0]), int(day[3][0])] and app._date_filter is None, "搜尋疊圖也一樣"
+    pump(extra=12)
+
+
+def _keys_in_calendar(app, root, pump, iso, CU):
+    """📅 月曆只用鍵盤（v2.216.0）：方向鍵走、Enter 選、Shift 拉一段、Esc 關掉。run_gui_days 的視窗接著用：今天 7 筆、昨天 5、前天 14、大前天 1。"""
+    tree = app.tree
+    c = CU.Calendar(app, app._date_btn)
+    c.move()
+    assert c.key == iso(0) and app._date_filter is None and "7 筆" in c.info._lta_full, ("第一次按：停在最近有量的那天", c.key, c.info._lta_full)
+    c.move(-1)
+    assert c.key == iso(1) and c.key in c.cells and app._date_filter is None, "只是走過去，清單不動"
+    c.enter()
+    pump()
+    assert app._date_filter == ("day", iso(1)) and len(tree.get_children()) == 5, "Enter：只看那天"
+    c.enter()
+    assert app._date_filter is None, "再按一次拿掉"
+    c.move(-1, grow=True)
+    c.move(-1, grow=True)
+    assert c.chosen() == {iso(1), iso(2), iso(3)} and "20 筆" in c.info._lta_full, (c.chosen(), c.info._lta_full)
+    c.enter()
+    pump()
+    assert app._date_filter == ("span", (iso(3), iso(1))) and len(tree.get_children()) == 20, "Shift＋方向鍵拉一段"
+    c.move(1)
+    assert c.down is None and c.key == iso(2), "沒有按 Shift：不拉了"
+    c.put(None)
+    (y0, m0), (y1, m1) = c.months()
+    for _k in range(60):
+        c.move(-7)
+    assert c.key == f"{y0:04d}-{m0:02d}-01" and (c.y, c.m) == (y0, m0) and c.key in c.cells, ("走到頭：停在有量的第一個月", c.key)
+    c.move(month=-1)
+    assert (c.y, c.m) == (y0, m0)
+    for _k in range((y1 - y0) * 12 + m1 - m0 + 1):
+        c.move(month=1)
+    assert (c.y, c.m) == (y1, m1) and c.key == f"{y1:04d}-{m1:02d}-01", c.key
+    c.close()
+    app.date_menu()                                                             # 真的跳出來、真的按鍵（拿不到焦點的測試機跳過這一段）
+    c = app._calendar
+    root.update()
+    if c is not None and c.alive() and c.win.focus_get() is not None:
+        for key, want in (("<Left>", iso(0)), ("<Left>", iso(1)), ("<Right>", iso(0))):
+            c.win.event_generate(key)
+            root.update()
+            if not c.alive():                                                   # 測試的時候焦點被別的視窗拿走：月曆自己關了
+                break
+            assert c.key == want, (key, c.key, want)
+        else:
+            c.win.event_generate("<Escape>")
+            root.update()
+            assert not c.alive() and getattr(app, "_calendar", None) is None, "Esc 關掉"
+    if getattr(app, "_calendar", None) is not None:
+        app._calendar.close()
+    app._calendar_left = -9.0
+
+
+def _keys_in_list(app, root, pump):
+    """清單用鍵盤多選（v2.216.0，使用者 2026-12-31「shift 或 Ctrl 加上鍵盤的上下鍵可以選取資料」）。run_gui_days 的視窗接著用。"""
+    from .gui import keysel as KS
+    tree, ks = app.tree, app._key_sel
+    rows = list(tree.get_children())
+    tree.focus_force()
+    root.update()
+    real = root.focus_get() is tree                                            # 有的測試機拿不到焦點：那裡直接叫同一個函式
+    calls = {"<Shift-Down>": lambda: ks.step(1), "<Shift-Up>": lambda: ks.step(-1), "<Control-Down>": lambda: ks.step(1, True), "<Control-Up>": lambda: ks.step(-1, True), "<space>": ks.toggle,
+             "<Shift-End>": lambda: ks.step(10 ** 6), "<Shift-Next>": lambda: ks.step(10)}
+    bound = set(tree.bind())
+    assert {"<Shift-Key-Down>", "<Shift-Key-Up>", "<Control-Key-Down>", "<Control-Key-Up>", "<Key-space>", "<Shift-Key-End>"} <= bound, bound
+
+    def press(key, n=1):
+        for _ in range(n):
+            tree.event_generate(key) if real else calls[key]()
+        root.update()
+        return [rows.index(i) for i in tree.selection()]
+
+    def framed(k):
+        """細框在第 k 列外面（位置和那一列對得上）。"""
+        root.update_idletasks()
+        box, f = tree.bbox(rows[k]), ks._box
+        return bool(box) and len(f) == 4 and all(q.winfo_manager() == "place" for q in f) and abs(int(f[0].place_info()["y"]) - box[1]) <= 1 and abs(int(f[1].place_info()["y"]) + int(f[1].place_info()["height"]) - box[1] - box[3]) <= 1
+
+    def click(k, state=0):
+        for _ in range(12):                                                     # 剛換的那幾筆還在畫，清單的高度會跟著變、捲回現在那一筆：等它停下來再捲一次
+            tree.see(rows[k])
+            root.update()
+            at = tree.bbox(rows[k])
+            if at and at[1] + at[3] <= tree.winfo_height():
+                break
+            pump(extra=2)
+        assert at and at[1] + at[3] <= tree.winfo_height(), ("這一列要整列看得到", k, at, tree.winfo_height())
+        x, y, _w, h = at
+        for ev in ("<Button-1>", "<ButtonRelease-1>"):
+            tree.event_generate(ev, x=x + 60, y=y + h // 2, state=state)
+        root.update()
+    tree.yview_moveto(0)
+    app.select_run_ids([int(rows[5])])
+    pump(extra=12)
+    assert press("<Shift-Down>", 3) == [5, 6, 7, 8] and framed(8), "Shift＋↓：連著選"
+    pump(lambda: len(app.last_items) == 4, "四筆都畫出來")
+    assert press("<Shift-Up>") == [5, 6, 7] and framed(7), "往回按就少選"
+    assert press("<space>") == [5, 6] and framed(7) and "拿掉了" in app.status_var.get(), app.status_var.get()
+    assert press("<Control-Down>") == [5, 6, 8] and framed(8), "跳過中間那一筆"
+    assert press("<Shift-Down>", 2) == [5, 6, 8, 9, 10] and press("<Shift-Up>", 2) == [5, 6, 8], "已經選的別筆留著"
+    assert press("<Control-Up>") == [5, 6, 7, 8] and press("<Control-Up>", 4) == [3, 4, 5, 6, 7, 8] and press("<Control-Down>") == [3, 4, 5, 6, 7, 8] and framed(4), "Ctrl：往回按不會少"
+    # 滑鼠點過：從點的那一筆開始；Ctrl＋點加進來的也是
+    click(12)
+    assert [rows.index(i) for i in tree.selection()] == [12] and not any(q.winfo_manager() for q in ks._box), ("用滑鼠點：細框收起來", [rows.index(i) for i in tree.selection()], [q.winfo_manager() for q in ks._box], ks.on, ks.mine)
+    assert press("<Shift-Down>") == [12, 13]
+    click(15, state=KS.CTRL)
+    if [rows.index(i) for i in tree.selection()] == [12, 13, 15]:               # 有的 Tk 造不出 Ctrl＋點
+        assert press("<Shift-Down>") == [12, 13, 15, 16] and press("<Shift-Up>", 2) == [12, 13, 14, 15]
+    click(12)
+    click(14, state=KS.SHIFT)
+    assert [rows.index(i) for i in tree.selection()] == [12, 13, 14] and press("<Shift-Down>") == [12, 13, 14, 15] and press("<Shift-Up>", 2) == [12, 13], "接著滑鼠的 Shift＋點"
+    # 捲走再捲回來：框跟著那一列；焦點在圖上也可以
+    tree.yview_moveto(1.0)
+    root.update()
+    assert tree.bbox(rows[13]) or not any(q.winfo_manager() for q in ks._box)
+    tree.see(rows[13])
+    root.update()
+    assert framed(13)
+    ev = type("E", (), dict(widget=app.canvas.get_tk_widget(), state=KS.SHIFT))()
+    assert app._nav_from_anywhere(ev, 1) == "break" and [rows.index(i) for i in tree.selection()] == [12, 13, 14]
+    ev.state = 0
+    app._nav_from_anywhere(ev, 1)
+    assert [rows.index(i) for i in tree.selection()] == [13, 14, 15], "沒有按 Shift：整組往下一筆（照舊）"
+    # 只剩一筆不拿掉（圖會整張不見）；一次太多筆先停住
+    click(3)
+    assert press("<space>") == [3] and "只剩" in app.status_var.get()
+    most, KS.MAX_PICK = KS.MAX_PICK, 6
+    try:
+        assert press("<Shift-End>") == [3, 4, 5, 6, 7, 8] and "一次最多選 6 筆" in app.status_var.get(), app.status_var.get()
+        assert press("<Control-Down>") == [3, 4, 5, 6, 7, 8] and press("<Shift-Down>") == [3, 4, 5, 6, 7, 8]
+    finally:
+        KS.MAX_PICK = most
+    assert press("<Shift-Next>") == list(range(3, 19)), "一次十筆"
+    pump(lambda: len(app.last_items) == 16, "十六筆都畫出來")
+    return real
+
+
+def run_gui_days(rep, timeout=60):
+    """v2.216.0（使用者 2026-12-31「量測數據我希望可以用日期區分 你想想怎麼做比較美觀」）：清單左邊的日期欄和右邊每一列對得上、捲到一天的中間日期留在最上面、
+    點一塊只看那天、右鍵選那天全部、照溫度排序也對、只量一天的檔案不出現；📅 月曆點一天、拖一段。另外開一個小視窗。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過日期分段的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        from datetime import datetime, timedelta
+        from .gui import calendar_ui as CU, dayrail as DR, theme as T
+        from .gui.app import App, prepare
+        gc.collect()
+        d = TMP.mkdtemp("lta_days_")
+        iv = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
+
+        def more(add, rng):
+            i = np.linspace(-1e-6, 1e-6, 21)
+            return {"many": [add("IV", f"IV_{CONTACTS}, T_{1.5 + 0.1 * (k % 5):.1f}K", iv, ["appl_current", "meas_voltage_K2"], np.column_stack([i, 100 * i])) for k in range(26)]}
+        one, path = os.path.join(d, "X001_one.db"), os.path.join(d, "X002_days.db")
+        make_db(one)
+        make_db(path, extra=more)
+        noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+        plan = [9] * 2 + [5] * 4 + [3] * 1 + [2] * 14 + [1] * 5 + [0] * 7            # 編的：1D 四點那 33 筆量了六天（幾天前）
+        con = sqlite3.connect(path)
+        every = [r[0] for r in con.execute("select run_id from runs order by run_id")]
+        con.close()
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        root.geometry(f"{min(T.px(1500), root.winfo_screenwidth() - 40)}x{min(T.px(980), root.winfo_screenheight() - 80)}+20+20")
+        root.deiconify()
+        app = None
+
+        def pump(ok=lambda: True, what="", extra=6):
+            t = time.time()
+            while not ok():
+                if time.time() - t > timeout:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            for _ in range(extra):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+        try:
+            app = App(root, one)
+            app.gui_settings["auto_update_check"] = False
+            app._sort = ("run", False)
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            rail, tree = app._day_rail, app.tree
+            assert not rail.cv.winfo_manager() and rail.paint() == 0, "只量了一天：不出現"
+            mine = [r.run_id for r in app._bucket_runs()]                       # 開檔時清單列的那一類（1D、四點）
+            mine = [i for i in every if i in set(mine) or i > max(r.run_id for r in app.all_runs)]
+            assert len(mine) == len(plan), (len(mine), len(plan))
+            when = {i: noon - timedelta(days=back) + timedelta(minutes=9 * k) for k, (i, back) in enumerate(zip(mine, plan))}
+            con = sqlite3.connect(path)
+            for i in every:                                                      # 別類的放在第一天
+                at = when.get(i, noon - timedelta(days=9)).timestamp()
+                con.execute("update runs set run_timestamp = ?, completed_timestamp = ? where run_id = ?", (at, at + 300, i))
+            con.commit()
+            con.close()
+            app.open_db(path)
+            pump(lambda: app.db is not None and app.db.path == path and len(tree.get_children()) == len(plan), "開量了好幾天的檔案")
+            pump(extra=30)
+            if tree.winfo_height() < T.px(200):                                  # 很小的螢幕，清單剩不到一列：和使用者一樣按「放大」
+                app.mid_focus("list")
+                pump(extra=20)
+            assert rail.cv.winfo_manager() == "grid" and len(rail.blocks) == 6 and sum(b - a for _d, a, b in rail.blocks) == len(plan), rail.blocks
+            words = lambda: [rail.cv.itemcget(k, "text") for k in rail.cv.find_all() if rail.cv.type(k) == "text"]      # noqa: E731
+
+            def match(what):
+                """日期欄的每一塊和右邊的列對得上（位置、哪一天、幾筆）。"""
+                root.update()
+                assert rail.paint() == len(rail.seen) >= 1, what
+                root.update_idletasks()
+                rows = tree.get_children()
+                shown = [(k, tree.bbox(i)) for k, i in enumerate(rows) if tree.bbox(i) and tree.bbox(i)[1] < tree.winfo_height() - 1]      # Tk 連畫面外一列也給位置
+                for top, end, day, a, b in rail.seen:
+                    here = [(k, box) for k, box in shown if a <= k < b]
+                    assert here and all(DR.day_of(app.db.info(int(rows[k]))) == day for k, _b in here), (what, day, a, b)
+                    assert abs(top - here[0][1][1]) <= 1 and (abs(end - here[-1][1][1] - here[-1][1][3]) <= 1 or end >= rail.cv.winfo_height() - 1), (what, day, top, end, here[0], here[-1])
+                left_ = [(k, box) for k, box in shown if not any(top <= box[1] + 1 < e_ for top, e_, *_r in rail.seen)]
+                assert not left_, (what, "有一列沒有日期", left_, rail.seen[-1], rail.cv.winfo_height(), tree.winfo_height())
+                lines = [f.winfo_y() for f in rail.lines if f.winfo_manager()]
+                assert len(lines) == len([1 for top, *_r in rail.seen[1:]]) and all(any(abs(y - top) <= 1 for top, *_r in rail.seen) for y in lines), (what, lines)
+            tree.yview_moveto(0)
+            match("最上面")
+            assert words()[:2] == ["日期", DR.words(rail.seen[0][2], 2)[0]], words()
+            for at in (0.05, 0.3, 0.45, 0.6, 1.0):                               # 捲到一天的中間：那一天的日期還在最上面
+                tree.yview_moveto(at)
+                root.update()
+                match(f"捲到 {at}")
+                first = next(k for k, i in enumerate(tree.get_children()) if tree.bbox(i))
+                assert rail.seen[0][2] == DR.day_of(app.db.info(int(tree.get_children()[first]))) and words()[1] == DR.words(rail.seen[0][2], 0)[0], at
+            assert "今天" in words() and "7 筆" in words(), words()
+            # 選了一筆：那一天換成主色的淡色
+            tree.yview_moveto(0)
+            app.select_run_ids([mine[0]])
+            pump(extra=12)
+            fills = [rail.cv.itemcget(k, "fill") for k in rail.cv.find_all() if rail.cv.type(k) == "polygon"]
+            assert fills[0] == T.ACCENTS[app.category]["soft"] and T.SUBTLE in fills[1:], fills
+            # 點一塊：只看那天；再點一下回到全部，清單停在那天
+            top, end, day, a, b = rail.seen[1]
+            rail.cv.event_generate("<Button-1>", x=T.px(20), y=int((top + min(end, top + T.px(20))) / 2))
+            pump()
+            assert app._date_filter == ("day", day) and len(tree.get_children()) == b - a == 4 and rail.cv.winfo_manager(), (app._date_filter, len(tree.get_children()))
+            match("只看一天")
+            assert DR.short_filter(app._date_filter) in str(app._date_btn.cget("text")), app._date_btn.cget("text")
+            rail.only(day)
+            pump()
+            assert app._date_filter is None and len(tree.get_children()) == len(plan)
+            root.update()
+            assert abs(next(k for k, i in enumerate(tree.get_children()) if tree.bbox(i)) - a) <= 1, "回到全部之後停在那一天"
+            # 右鍵：選那一天的全部
+            m = rail.menu(day)
+            m.invoke(1)
+            m.destroy()
+            pump(extra=12)
+            assert sorted(int(i) for i in tree.selection()) == sorted(mine[2:6]), tree.selection()
+            # 照溫度排：同一天會分開，每一列還是都有日期
+            keep = app._sort
+            app._sort_by("T")
+            pump()
+            tree.yview_moveto(0.2)
+            match("照溫度排")
+            assert len(rail.blocks) > 6
+            app._sort = keep
+            app.gui_settings["tree_sort"] = list(keep)
+            app._fill_tree()
+            pump()
+            assert len(rail.blocks) == 6
+            # 收起來、再打開：清單的寬度跟著還回來
+            wide = tree.winfo_width()
+            app.set_day_rail(False)
+            pump(extra=12)
+            assert not rail.cv.winfo_manager() and not any(f.winfo_manager() for f in rail.lines) and "day_wide" not in app.gui_settings
+            app.set_day_rail(True)
+            pump(extra=12)
+            assert rail.cv.winfo_manager() and (abs(tree.winfo_width() - wide) <= 2 or root.winfo_width() < max(1300, T.px(1300))), (tree.winfo_width(), wide)      # 窄的視窗：圖要有一半，清單不加寬
+            match("再打開")
+            # 自己拖過中欄的寬度：記住，下次打開一樣寬（以前左欄縮成圖示時沒有記）；只點一下沒有拖不算
+            pw, keep_w = app._main_paned, app.gui_settings.get("mid_w")
+            a0, b0 = pw.get_sash(0), pw.get_sash(1)
+            app._main_press = [a0, b0]
+            assert app._main_dragged() is None and app.gui_settings.get("mid_w") == keep_w
+            app._main_press = [a0, b0]
+            pw.set_sash(1, b0 - T.px(30))
+            root.update()
+            a1, now = pw.get_sash(0), pw.get_sash(1)
+            if abs((now - a1) - (b0 - a0)) <= 2:                                # 小視窗：中欄已經最窄，拖不動 → 不記
+                assert app._main_dragged() is None and app.gui_settings.get("mid_w") == keep_w
+            else:
+                assert app._main_dragged() == round((now - a1) / T.PX), (a1, now, a0, b0)
+                pw.set_sash(1, b0)
+                root.update()
+                assert app._restore_mid_w() is not None
+                root.update()
+                assert abs(pw.get_sash(1) - pw.get_sash(0) - (now - a1)) <= 2 or pw.get_sash(1) - pw.get_sash(0) <= T.px(400) + 2, (pw.get_sash(0), pw.get_sash(1), a1, now)
+            app.gui_settings["mid_w"] = keep_w
+            # 圖例可以寫日期
+            app.legend_var.set("日期 (run)")
+            one_ = app.db.info(mine[2])
+            assert app._label(one_) == f"{when[mine[2]].month}/{when[mine[2]].day} ({mine[2]})", app._label(one_)
+            app.legend_var.set("自動 (run)")
+            # 月曆（不真的跳出來：焦點在別的地方會自己關）
+            c = CU.Calendar(app, app._date_btn)
+            iso = lambda back: (noon - timedelta(days=back)).date().isoformat()      # noqa: E731
+            assert sum(c.count.values()) == len(plan) and c.count[iso(2)] == 14 and (c.y, c.m) == (noon.year, noon.month) and iso(0) in c.cells
+            assert "7 筆" in c.text_of(iso(0)) and "沒有量" in c.text_of(iso(4)), (c.text_of(iso(0)), c.text_of(iso(4)))
+            c.press(iso(1))
+            c.release()
+            pump()
+            assert app._date_filter == ("day", iso(1)) and len(tree.get_children()) == 5 and c.chosen() == {iso(1)}
+            c.press(iso(1))
+            c.release()
+            assert app._date_filter is None, "再點一下拿掉"
+            c.press(iso(4))
+            c.release()
+            assert app._date_filter is None, "沒有量的那天：不動清單"
+            c.press(iso(0))
+            c.drag(iso(3))
+            assert "22 筆" not in c.info.cget("text") and "27 筆" in c.info._lta_full, c.info._lta_full      # 1 + 14 + 5 + 7
+            c.release()
+            pump()
+            assert app._date_filter == ("span", (iso(3), iso(0))) and len(tree.get_children()) == 27 and {iso(1), iso(2)} <= c.chosen()
+            c.put(("days", 3))
+            assert c.chosen() == {iso(0), iso(1), iso(2)} and len(tree.get_children()) == 26
+            c.put(None)
+            lo, hi = c.months()
+            for _k in range(3):
+                c.step(-1)
+            assert (c.y, c.m) == lo, "只在有量的月份中間翻"
+            for _k in range(3):
+                c.step(1)
+            assert (c.y, c.m) == hi
+            c.close()
+            assert not c.alive()
+            assert app.date_menu() is not None and app.date_menu() is None and getattr(app, "_calendar", None) is None, "再按一次 📅 就關掉"
+            _keys_in_calendar(app, root, pump, iso, CU)
+            _all_filtered(app, root, pump, iso, {b: [str(i) for i, q in zip(mine, plan) if q == b] for b in set(plan)})
+            real = _keys_in_list(app, root, pump)
+            app.open_db(one)
+            pump(lambda: app.db is not None and app.db.path == one and tree.get_children(), "換回只量一天的檔案")
+            pump(extra=12)
+            assert not rail.cv.winfo_manager() and not any(f.winfo_manager() for f in rail.lines), "換回只量一天的：收起來"
+            return f"六天 {len(plan)} 筆，捲動、排序、篩選每一列的日期都對；月曆 {sum(1 for v in plan if v)} 筆分在五天；Shift、Ctrl＋上下鍵多選（{'真的按鍵' if real else '拿不到焦點，直接叫函式'}）"
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+    rep.check("清單照日期分段、月曆（v2.216，另外開一個視窗）", go)
 
 
 def run_gui_measure(rep, timeout=60):
@@ -26794,8 +27728,11 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("另一張還在量：中心定了沒（已知答案；v2.213.0）", check_settled_v2213)
     rep.check("重掃的先平均電壓再找先跳的小台階；沒有的不多畫（已知答案；v2.213.0）", check_pooled_v2213)
     rep.check("JDE：不對稱跟著 Ic 的幾次方；只有一邊先跳的畫淡（已知答案；v2.213.0）", check_follow_v2213)
+    rep.check("淡色、空心、細線：圖例都寫是什麼（v2.216.0）", check_style_told_v2216)
     rep.check("JDE：對照實驗檢查表；反著接、換接點的不當成重掃（v2.213.0）", check_controls_v2213)
     rep.check("FET 電流零點的按鈕、閘極色圖量程滿了、正負對折的中心寫 ±（已知答案；v2.213.0）", check_small_three_v2213)
+    rep.check("介面：每一行差不多長、「只看」那一列、陰影、大小卡、灰色圖框的尺寸（v2.216.0）", check_ui_parts_v2216)
+    rep.check("清單照日期分段、月曆：連著的同一天、今天昨天、跨過半夜、選一段日子（v2.216.0）", check_days_v2216)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)
@@ -26807,6 +27744,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)
     rep.check("圖上的字換成英文：每個功能每一句都有（v2.191.0）", lambda: check_figtext_v2191(db, runs))
+    rep.check("移除跳點之後線要接起來（v2.216.0）", lambda: check_gapless_v2216(db, runs))
     rep.check("這一版的數字和上一版比過（v2.191.0）", lambda: check_numbers_v2191(db, runs))
     rep.check("視窗測試先在量測電腦那種舊環境跑過（v2.192.0）", check_old_env_v2192)
     rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)
@@ -26905,6 +27843,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
         run_gui_many(rep)
         run_gui_labels(rep)
         run_gui_tidy(rep)
+        run_gui_parts(rep)
+        run_gui_days(rep)
         run_gui_measure(rep)
         run_gui_looks(rep)
         run_startup(db_path, runs, rep, tmp)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import gapless as GL
 from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis, item_value
 from ._common import (METHODS, SWEEP_MODES, SWEEP_TIP, add_erasable, compute_derivative, mark_removed, plot_sweep,
@@ -127,7 +128,7 @@ def lockin_d2(fig, items, p):
         o2 = float(item_value(p, "item_offset", it, k * off_step) or 0.0)
         off = k * step_t
         if ax_t is not None:
-            ax_t.plot(x, d["R"] / sR + off, color=it.color, lw=1.0, label=it.label)
+            ax_t.plot(*GL.curve(it.run_id, x, d["R"] / sR + off), color=it.color, lw=1.0, label=it.label)
             yR = d["R_raw"] / sR + off
             add_erasable(ax_t, it.run_id, d["ac"], x, yR, np.arange(len(yR)))
             if d["gone"]:

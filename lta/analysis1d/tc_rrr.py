@@ -8,6 +8,8 @@ import numpy as np
 
 from ..core import evidence as EV
 from ..core import fitreport as FR
+from ..core import gapless as GL
+from ..core import stylekey as SK
 from ..core import limits as LM
 from ..core import physics as PH
 from ..core.linefit import said
@@ -145,14 +147,14 @@ def tc_rrr(fig, items, p):
     q_, q_word = ("V", "電壓") if yunit == "V" else ("R", "電阻")      # 不知道電流：畫的是電壓
     sy, u_ = si_scale(np.concatenate([R for _i, _T, R in data]) if data else [1.0], yunit or "")
     for it, T, R in data:
-        R, n_hop = set_aside(ax, T, R, 1.0, sy)
+        R, n_hop = set_aside(ax, T, R, 1.0, sy, it.label)
         if n_hop:
             lines.append(f"run {it.run_id}：{said(n_hop)}")
         groups = split_dir(T) if p["dirs"] == DIRS[0] else {"全部": np.isfinite(T)}
         tc50, e50 = {}, {}
         for k, (name, m) in enumerate(groups.items()):
             ls = "-" if name != "降溫" else "--"
-            ax.plot(T[m], R[m] / sy, ls, color=it.color, lw=1.1, label=f"{it.label} {name}" if len(groups) > 1 else it.label)
+            ax.plot(*GL.join(T[m], R[m] / sy, gone=np.isfinite(T[m]) & ~np.isfinite(R[m]), small=False), ls, color=it.color, lw=1.1, label=f"{it.label} {name}" if len(groups) > 1 else it.label)
             RN = None
             if float(p["rn_T"]) > 0:
                 o = np.argsort(T[m])
@@ -225,6 +227,7 @@ def tc_rrr(fig, items, p):
     if p["logy"]:
         ax.set_yscale("log")
     if data:
+        SK.add(ax)
         ax.legend(fontsize=7)
     return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, fits=fits, export={"tc": (
         ["run_id", "dir", "T10 (K)", "T50 (K)", "T90 (K)", "R_N", "RRR", "T_max (K)", "dT10", "dT50", "dT90", "dR_N", "dRRR"], rows)},

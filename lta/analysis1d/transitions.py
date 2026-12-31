@@ -11,6 +11,7 @@ from collections import OrderedDict
 import numpy as np
 from ..core.lazy import savgol_filter, find_peaks
 
+from ..core import gapless as GL
 from ..core.registry import P, Result, _same_value, analysis
 from ..core.common import clean_sort
 from . import step_transitions as ST
@@ -271,7 +272,7 @@ def _draw_iv_new(ax, data, p, scale):
     also, row = ST.freeze(st), {it.run_id: k for k, it in enumerate(data["items"])}
     for k, it in enumerate(data["items"]):
         I, V = data["curves"][k]
-        ax.plot(I * k_, V + k * p["d2_offset"], color=it.color, lw=1.2, label=it.label)
+        ax.plot(*GL.curve(it.run_id, I * k_, V + k * p["d2_offset"]), color=it.color, lw=1.2, label=it.label)
     for empty, group in ((False, st["results"]), (True, st["empty"] if p.get("show_empty", True) else {})):
         for name, pts in group.items():
             for q in pts:
@@ -304,7 +305,7 @@ def _draw_iv(ax, data, p):
     for k, it in enumerate(data["items"]):
         I, V = data["curves"][k]
         off = k * p["d2_offset"]
-        ax.plot(I, V + off, color=it.color, lw=1.2, label=it.label)
+        ax.plot(*GL.curve(it.run_id, I, V + off), color=it.color, lw=1.2, label=it.label)
         ax.scatter(data["raw_I"][k], data["all_V"][k] + off, s=30, facecolors="none",
                    edgecolors=it.color, linewidths=1.3, zorder=5)
     _iv_axes(ax, data, p, "mA")

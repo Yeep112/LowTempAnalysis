@@ -412,12 +412,10 @@ def _switch_to_runs(app, ids):
     first = infos[0]
     app.probe_bar.select(first.probe)
     app.kind_bar.select("1D" if not first.is_2d else f"2D:{first.condition}")
+    from ..gui.listfilter import clear
+    clear(app, ids)                                 # 被篩選（搜尋、日期、標籤…）藏起來了 → 回到全部
     shown = set(app.tree.get_children())
     missing = [str(r) for r in ids if str(r) not in shown]
-    if missing:                                     # 篩選把它藏起來了 → 清掉篩選
-        app.filter_var.set("")
-        shown = set(app.tree.get_children())
-        missing = [str(r) for r in ids if str(r) not in shown]
     if missing:
         raise ToolError(f"清單裡找不到 run {', '.join(missing)}（可能量測方式或種類不同，請分開選）")
     app.tree.selection_set([str(r) for r in ids])

@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..core import gapless as GL
 from ..core import pipeline as PL
 from ..core.measurement import is_lockin_name, si_scale
 from ..core.registry import LOCKIN_AMP, P, Result, analysis, item_value
@@ -217,7 +218,7 @@ def lockin3(fig, items, p):
         x = (d["Vdc"] if by_v else d["I"]) / sx
         off = float(item_value(p, "item_offset", it, k * off_step) or 0.0)
         if "ac" in ax:
-            ax["ac"].plot(x, d["R"] / sR + off, color=it.color, lw=1.1, label=it.label)   # 原始的照畫
+            ax["ac"].plot(*GL.curve(it.run_id, x, d["R"] / sR + off), color=it.color, lw=1.1, label=it.label)   # 原始的照畫
             yR = d["R_raw"] / sR + off
             add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 修 noise」點得到每一點
             if d["gone"]:                                    # 移除的跳點：紅 ×（橡皮擦再點一下放回）
@@ -246,7 +247,7 @@ def lockin3(fig, items, p):
                 _mar_marks(ax["ac"], it, d["Vdc"], d["R"] / sR + off, sx, mar, guide, mar_lines, mar["rows"])
         if "dc" in ax and d["Vdc"] is not None:
             sV, _uV = si_scale(np.concatenate([q["Vdc"] for q in data if q["Vdc"] is not None]), "V")
-            ax["dc"].plot(x, d["Vdc"] / sV, color=it.color, lw=1.1, label=it.label)
+            ax["dc"].plot(*GL.curve(it.run_id, x, d["Vdc"] / sV), color=it.color, lw=1.1, label=it.label)
             Id_, Vd_ = _col(it.ds, d["dc"], despike=False)
             if len(Id_) == len(d["I"]) and np.allclose(Id_, d["I"], equal_nan=True):   # 直流和 lock-in 同一列：直流也能擦
                 add_erasable(ax["dc"], it.run_id, d["dc"], x, Vd_ / sV, np.arange(len(Vd_)))

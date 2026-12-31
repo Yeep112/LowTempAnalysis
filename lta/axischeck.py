@@ -252,6 +252,31 @@ def nameless(fig, items):
     return out
 
 
+def untold(fig):
+    """圖上有一段一段的淡色、空心點，圖例、標題、旁邊的字卻都沒有寫是什麼 → [(哪一張, 空心／淡, 幾點)]
+    （v2.216.0，使用者 2026-12-31：「為何數據點部分是淺色的」）。單獨一、兩個記號（讀到的 Ic、箭頭）不算。"""
+    from matplotlib.colors import to_rgba
+    axes = [ax for ax in fig.axes if ax.get_visible()]
+    texts = [t.get_text() for ax in axes for t in [ax.title, *ax.texts, *(ax.get_legend().get_texts() if ax.get_legend() else ())]]
+    said, out = " ".join(texts), []
+
+    def look(ln):
+        face = ln.get_markerfacecolor()
+        rgba = (0, 0, 0, 0) if isinstance(face, str) and face == "none" else to_rgba(face)
+        dots = ln.get_marker() not in ("None", None, "", " ", "x", "+", "|", "_", ".", ",", "^", "v")
+        return "空心" if dots and (rgba[3] < 0.05 or min(rgba[:3]) > 0.97) else "淡" if (ln.get_alpha() or 1) < 0.5 else ""
+    for ax in axes:
+        named = {look(ln) for ln in ax.lines if ln.get_label() in texts}
+        for ln in ax.lines:
+            x, y, how = np.asarray(ln.get_xdata()), np.asarray(ln.get_ydata()), look(ln)
+            if not how or how in named or not ln.get_visible() or ln.get_label() in texts or x.shape != y.shape or x.dtype.kind not in "fiu" or y.dtype.kind not in "fiu":
+                continue
+            n = int((np.isfinite(x) & np.isfinite(y)).sum())
+            if n >= 3 and how not in said and not (how == "淡" and "細線" in said):
+                out.append((ax.get_title() or ax.get_ylabel(), how, n))
+    return out
+
+
 def clipped(fig, share=0.02):
     """圖上有沒有曲線被縱軸的範圍切掉（使用者 2026-12-27：「好像有東西被蓋住 看不到完整分析數據」）→ [哪一張、哪一條、切掉幾成]。
     只看落在橫軸範圍裡的點；使用者自己縮放、手動填範圍的不會走到這裡。"""

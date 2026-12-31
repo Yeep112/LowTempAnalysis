@@ -44,7 +44,9 @@ WORDS = {
     "第一個 ": "first ", "第二個 ": "second ", "（最先跳的）": " (small early step)", "（主要跳上去的）": " (main jump)", "固定 ": "at ", " 的 Ic 對溫度": ": Ic vs temperature",
     "電流沒掃到 Ic（真正的更大）": "Ic beyond the sweep (true value is larger)", "電流從這裡開始掃（真正的更小）": "sweep starts here (true value is smaller)", "真正的更大（電流沒掃到）": "larger than this (not reached)",
     "（沒有配對）": " (unpaired)", "，只有 I⁺": ", I⁺ only", "，只有 I⁻": ", I⁻ only",
-    "（淡色 = 只有一邊先跳一小步）": " (pale: small first step on one side only)",
+    "細線：平均之前的每一張": "thin: each scan before averaging", "空心：用原始的 V 補的": "open: filled in from raw V", "空心：跳開的點，沒有算進去": "open: outliers, not used",
+    "淡的點：反對稱化之前": "faint: before antisymmetrising", "（空心 = 不可信）": " (open: not reliable)",
+    "淡色：只有一邊先跳一小步": "pale: small first step on one side only", "空心：先跳的那一小步": "open: small first step",
     "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE
     "ΔI = I⁺ − I⁻：超導範圍多寬": "ΔI = I⁺ − I⁻: width of the superconducting range", "I⁺ + I⁻：正負不對稱多少（灰色裡面 = 和 0 分不出來）": "I⁺ + I⁻: asymmetry (gray: not distinguishable from 0)", "η：灰色裡面 = 和 0 分不出來": "η (gray: not distinguishable from 0)",

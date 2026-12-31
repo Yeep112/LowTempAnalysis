@@ -151,7 +151,22 @@ def show_only(app, k):
     app.plot()
 
 
+def shown(app):
+    """參數區現在有沒有自己的「溫度」那一列（清單上面的「只看」就不重複出現）。"""
+    a = app.current.get(app.category) if app.category == "2D" else None
+    bar = getattr(app, "_pair_bar", None)
+    return a is not None and a.name in PAGES and bar is not None and bool(bar.winfo_manager())
+
+
 def refresh(app):
+    _refresh(app)
+    if shown(app) != app.__dict__.get("_pair_was"):              # 這一頁有沒有自己的溫度那一列變了 → 清單上面的「只看」跟著收、放
+        app._pair_was = shown(app)
+        from . import condchips
+        condchips.refresh(app)
+
+
+def _refresh(app):
     """換功能、換選取、收起子圖之後：該出現就出現，內容一樣就不動。"""
     bar = getattr(app, "_pair_bar", None)
     if bar is None:

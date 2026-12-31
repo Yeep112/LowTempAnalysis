@@ -15,7 +15,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
-from .widgets import Tooltip, round_box
+from .colors import legible
+from .widgets import Tooltip, one_line, round_box
 from ..core.quiet import swallowed as _swallowed
 
 # (鍵, 標題, 會得到什麼, 功能名稱開頭, run 的實驗名稱, 用白話問的問題 = 卡片上的大字，v2.137.0)
@@ -210,6 +211,131 @@ def kinds(app):
     return sorted(out, key=lambda t: -t[1])
 
 
+# ---------------------------------------------------------------- 大小卡混排（v2.216.0，使用者 2026-12-31 傳來的介面技巧：Bento grid）
+GAP = 10
+
+
+def bento(w, h, n):
+    """圖區 w × h 像素、n 種資料 → (大卡寬, 小卡寬, 每張小卡高, 幾欄, 幾列)；放不下 → None（照舊一列一列）。"""
+    if n < 1 or w < T.px(700) or h < T.px(400):
+        return None
+    cols = 1 if n == 1 else 2
+    rows = max((n + cols - 1) // cols, 2)
+    tall = min(h - T.px(190), T.px(300), int(w * 0.30))              # 標題、最下面那一行、上下留白
+    small = (tall - (rows - 1) * T.px(GAP)) // rows
+    if small < T.px(58):
+        return None
+    free = min(w - T.px(80), T.px(860))
+    big = int(free * 0.46)
+    return big, (free - big - cols * T.px(GAP)) // cols, small, cols, rows
+
+
+def _box(parent, acc, w, h, run, soft=False):
+    """一張卡片：固定大小、整張可以點、滑過框線變主色。"""
+    fr = tk.Frame(parent, bg=acc["soft"] if soft else T.CARD, width=w, height=h, highlightthickness=1, cursor="hand2")
+    fr.pack_propagate(False)
+    rest = acc["soft"] if soft else T.BORDER
+
+    def hot(on):
+        fr.configure(highlightbackground=acc["main"] if on else rest, highlightcolor=acc["main"] if on else rest)
+        round_box(fr, line=acc["main"] if on else rest, radius=10)
+    hot(False)
+    fr._lta_hot, fr._lta_run = hot, run
+    return fr
+
+
+def _wire(app, fr):
+    """卡片和裡面的字：點了就看那一筆。"""
+    stack = [fr]
+    while stack:
+        w = stack.pop()
+        if isinstance(w, ttk.Button) or getattr(w, "_where", None):
+            continue
+        stack += w.winfo_children()
+        w.bind("<Button-1>", lambda e, i=fr._lta_run: show_run(app, i))
+        w.bind("<Enter>", lambda e: fr._lta_hot(True), add="+")
+        w.bind("<Leave>", lambda e: fr._lta_hot(False), add="+")
+
+
+def _preview(app, lab, r, size):
+    """最新那一筆的小圖：背景畫好再放上去（只留在記憶體裡，和滑鼠停在清單上的小圖同一個做法）。"""
+    key = (int(r.run_id), r.n_points, "start", size, T.CARD)
+
+    def put(_a=None):
+        png = app._thumb_png.get(key)
+        try:
+            if png and lab.winfo_exists():
+                import base64
+                lab.image = tk.PhotoImage(master=app.root, data=base64.b64encode(png).decode("ascii"))
+                lab.configure(image=lab.image)
+        except tk.TclError:
+            _swallowed()
+    if key in app._thumb_png:
+        return put()
+    if app.run_is_empty(r) or not r.setpoints:
+        return None
+    db, cache = app.db, app.cache
+
+    def work():
+        try:
+            ds = cache.get(key[0]) or db.load(key[0])
+            app._thumb_png[key] = app._thumb_png_bytes(ds, r, size=size, back=T.CARD)
+        except Exception:
+            app._thumb_png[key] = b""
+        app._queue.put(("call", (put, None)))
+    import threading
+    threading.Thread(target=work, daemon=True).start()
+    return None
+
+
+def _bento(app, f, last, tip, lay, acc):
+    """大卡 = 最新的一筆（有小圖），旁邊小卡 = 這個檔案裡有哪幾種。回傳按鈕清單（第一個是「看最新的一筆」）。"""
+    from . import icons as IC
+    big, small, high, cols, rows = lay
+    tall = high * rows + (rows - 1) * T.px(GAP)
+    g = tk.Frame(f, bg=T.CARD)
+    g.pack(anchor="w")
+    a = _box(g, acc, big, tall, last.run_id)
+    a.grid(row=0, column=0, rowspan=rows, sticky="nw")
+    foot = tk.Frame(a, bg=T.CARD)
+    foot.pack(side="bottom", fill="x", padx=T.px(10), pady=(T.px(4), T.px(10)))
+    b = ttk.Button(foot, text=f"▶ 看最新的一筆：run {last.run_id}", style="Accent.TButton", command=lambda: show_run(app, last.run_id))
+    b.pack(side="left")
+    name = _lab(a, "", 8, fg=T.MUTED, cursor="hand2", width=1)
+    name.pack(side="bottom", fill="x", padx=T.px(10))
+    from .dayrail import when
+    one_line(name, "　".join(x for x in (when(last), tip or f"{last.n_points} 點") if x))
+    Tooltip(b, tip)
+    im = tk.Label(a, bg=T.CARD, bd=0, cursor="hand2")
+    im.pack(side="top", fill="both", expand=True, padx=T.px(6), pady=(T.px(6), 0))
+    size = (big - T.px(16), max(tall - T.px(80), T.px(80)))
+    _preview(app, im, last, size)
+    _wire(app, a)
+    btns, dim, ink = [b], legible(T.MUTED, acc["soft"]), legible(acc["text"], acc["soft"])
+    icon = {"磁場": "2D:field", "閘極": "2D:gate", "雙閘": "2D:dualgate", "2D": "2D:none"}
+    for k, (title, n, r) in enumerate(kinds(app)[:cols * rows]):
+        c = _box(g, acc, small, high, r.run_id, soft=True)
+        c.grid(row=k // cols, column=1 + k % cols, padx=(T.px(GAP), 0), pady=(0 if k < cols else T.px(GAP), 0), sticky="nw")
+        top = tk.Frame(c, bg=acc["soft"])
+        top.pack(fill="x", padx=T.px(10), pady=(T.px(7), 0))
+        pic = tk.Label(top, bg=acc["soft"], bd=0, cursor="hand2")
+        IC.put(pic, IC.KIND.get(next((v for w, v in icon.items() if title.startswith(w)), "1D")), "∿", size=20, color=acc["main"])
+        pic.pack(side="left")
+        for text, font, fg in ((" 筆", T.font(9), dim), (str(n), T.num(15, "bold"), ink)):
+            tk.Label(top, text=text, bg=acc["soft"], fg=fg, font=font, bd=0, padx=0, cursor="hand2").pack(side="right")
+        low = tk.Frame(c, bg=acc["soft"])
+        low.pack(side="bottom", fill="x", padx=T.px(10), pady=(0, T.px(7)))
+        tk.Label(low, text=f"run {r.run_id} ›", bg=acc["soft"], fg=dim, font=T.font(8), cursor="hand2").pack(side="right")
+        t = tk.Label(low, text=title, bg=acc["soft"], fg=T.TEXT, font=T.font(10), anchor="w", cursor="hand2", width=1)
+        t.pack(side="left", fill="x", expand=True)
+        one_line(t)
+        _wire(app, c)
+        Tooltip(c, f"看最新的{title}：run {r.run_id}　{r.exp_name or ''}")
+        btns.append(c)
+    f._lta_bento = lay
+    return btns
+
+
 def show_run(app, run_id):
     try:
         from ..ai.tools import _switch_to_runs
@@ -230,6 +356,11 @@ def build_db(app, parent):
     f = tk.Frame(parent, bg=T.CARD, padx=T.px(18), pady=T.px(12))
     _lab(f, "選一筆資料，圖就畫在這裡", 17, True).pack(anchor="w")
     _lab(f, "中間的清單點一筆；Ctrl 或 Shift 可以選好幾筆一起比較", 9, fg=T.MUTED).pack(anchor="w", pady=(T.px(2), T.px(8)))
+    lay = bento(parent.winfo_width(), parent.winfo_height(), len(kinds(app)[:6]))
+    if lay is not None:                                    # v2.216.0：放得下 → 大卡看最新的一筆（有小圖）、小卡是這個檔案裡有哪幾種
+        btns = _bento(app, f, last, str(last.exp_name or ""), lay, acc)
+        _lab(f, "找功能：Ctrl+K（打「我想要…」）　不知道那是什麼：Shift+F1 再點它", 9, fg=T.MUTED).pack(anchor="w", pady=(T.px(10), 0))
+        return f, btns
     b = ttk.Button(f, text=f"▶ 看最新的一筆：run {last.run_id}", style="Accent.TButton", command=lambda: show_run(app, last.run_id))
     b.pack(anchor="w")
     tip = str(last.exp_name or "")
@@ -244,7 +375,7 @@ def build_db(app, parent):
         round_box(w, radius=6)
         a = tk.Label(w, text=name, bg=acc["soft"], fg=T.TEXT, font=T.font(10), cursor="hand2", anchor="w")
         a.pack(side="left")
-        c = tk.Label(w, text=f"{n} 筆　最新 run {r.run_id} ›", bg=acc["soft"], fg=acc["text"], font=T.font(9), cursor="hand2")
+        c = tk.Label(w, text=f"{n} 筆　最新 run {r.run_id} ›", bg=acc["soft"], fg=legible(acc["text"], acc["soft"]), font=T.font(9), cursor="hand2")
         c.pack(side="right", padx=(T.px(30), 0))
         for x in (w, a, c):
             x.bind("<Button-1>", lambda e, i=r.run_id: show_run(app, i))

@@ -6,6 +6,8 @@ import numpy as np
 
 from ..core import evidence as EV
 from ..core import fitreport as FR
+from ..core import gapless as GL
+from ..core import stylekey as SK
 from ..core import physics as PH
 from ..core.measurement import is_field, si_scale
 from ..core.registry import P, Result, analysis
@@ -210,14 +212,16 @@ def hall(fig, items, p):
         if note:
             notes.append(note)
         B = np.asarray(c.x.values, float)
-        R, n_hop = set_aside(ax, B, R, sx, sy)
+        R, n_hop = set_aside(ax, B, R, sx, sy, it.label)
         if n_hop:
             lines.append(f"run {it.run_id}：{said(n_hop)}")
         Bp, Rp = (antisym(B, R) if p["antisym"] else (B, R))
         if p["antisym"] and Bp.size == B[np.isfinite(B)].size and (np.nanmin(B) >= 0 or np.nanmax(B) <= 0):
             notes.append(f"run {it.run_id} 只量了一邊的磁場：沒辦法反對稱化，混進來的 R_xx 會直接算進斜率（n 可能差十幾 %）；要準就正負磁場都量")
-        ax.plot(B / sx, R / sy, ".", ms=2, color=it.color, alpha=0.35, gid="nohover")
-        ax.plot(Bp / sx, Rp / sy, "-", color=it.color, lw=1.2, label=it.label + ("（反對稱化）" if p["antisym"] else ""))
+        raw, = ax.plot(B / sx, R / sy, ".", ms=2, color=it.color, alpha=0.35, gid="nohover", label="_nolegend_")
+        if p["antisym"]:                                       # 沒有反對稱化的話，線就是這些點
+            SK.note(raw, "淡的點：反對稱化之前", it.label)
+        ax.plot(*GL.join(Bp / sx, Rp / sy, gone=~np.isfinite(Rp), small=False), "-", color=it.color, lw=1.2, label=it.label + ("（反對稱化）" if p["antisym"] else ""))
         m = (Bp >= lo) & (Bp <= hi)
         f = PH.linfit(Bp[m], Rp[m])
         if f is None:
@@ -297,6 +301,7 @@ def hall(fig, items, p):
     shade_range(ax, lo, hi, sx)
     ax.set_xlabel(xl)
     ax.set_ylabel(f"{q_} ({uy})" if uy else q_)
+    SK.add(ax)
     ax.legend(fontsize=7, loc="upper left")
     if not todo:
         lines.append("沒有霍爾的資料：選 R_xy 對磁場的 run（R_xx 的寫在「哪幾筆是 R_xx」）")

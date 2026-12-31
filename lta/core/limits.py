@@ -543,6 +543,18 @@ def _from_trace(m, p, run):
     return _kept(("trace", run, _print(np.asarray(m.fast.values, float), np.asarray(m.z.values, float), S), tuple(sorted((k, str(v)) for k, v in mine.items()))), make)      # 同一頁要看好幾次（每一張圖的箭頭、文字）
 
 
+def past(it, p, side, S):
+    """S（慢軸的值，SI、沒有平移過）裡面哪幾個磁場、這一邊的電流沒掃到 Ic → bool 陣列；畫線時不能接過去（gapless，v2.216.0）。看不出來 → 全部 False。"""
+    S = np.asarray(S, float)
+    out, step = np.zeros(len(S), bool), np.diff(np.unique(S[np.isfinite(S)]))
+    for q in missed(it, p) if len(step) else ():
+        at = np.asarray(q["S"], float)[np.asarray(q["on"], bool)]
+        if q["side"] == side and len(at):
+            with np.errstate(invalid="ignore"):
+                out |= np.nanmin(np.abs(S[:, None] - at[None, :]), axis=1) <= 0.3 * float(np.median(step))
+    return out
+
+
 def arrows(ax, it, p, sx, sy, color, signed=False, origin=0.0, label=True):
     """沒掃到 Ic 的磁場：在掃到的最大電流畫往上的小箭頭（真正的 Ic 在上面）；開始掃的電流就比 Ic 大的：在起點畫往下的（真正的在下面，v2.208.0）。
     color：{1: 正電流的顏色, -1: 負電流的}；signed：負電流畫在 0 的下面。→ 畫到多高（畫面上的單位；沒有 = 0）。"""

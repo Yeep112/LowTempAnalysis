@@ -2,6 +2,7 @@
 import numpy as np
 
 from ..core import fitreport as FR
+from ..core import gapless as GL
 from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import deriv_times, si_scale, si_text
@@ -699,7 +700,7 @@ def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):
         v = dc if dc is not None else (other_axis(x, y, x, k) if k else y)
         col = contrast_color(it.color) if (twin and single) else it.color
         vv, xx, nj = break_jumps(v, x)                   # V 跳過去的地方斷開（中間沒有量到的點，不畫成平的一段）
-        ln, = ax.plot(vv / sxi, xx / sI, ls="-", lw=1.8 if twin else 1.2, color=col, zorder=5,
+        ln, = ax.plot(*GL.curve(it.run_id, vv / sxi, xx / sI), ls="-", lw=1.8 if twin else 1.2, color=col, zorder=5,
                       label=f"{it.label}（I，右軸）" if twin else it.label)
         ln.lta_owner_label = it.label
         n_jumps += nj                                    # v2.73.0：不畫點線（點線也是水平的一段，看起來像平坦；使用者 17:12）

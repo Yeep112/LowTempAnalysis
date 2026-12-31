@@ -59,7 +59,7 @@ class RunsMixin:
         if kind == "days":
             days = [x for x, _n in self._all_days()][:int(val)]
             return d in days
-        return True
+        return val[0] <= d <= val[1] if kind == "span" else True      # 一段日子（月曆上拖過去；v2.216.0）
 
     def _all_days(self):
         cnt = {}
@@ -73,7 +73,7 @@ class RunsMixin:
         f = getattr(self, "_date_filter", None)
         if not f:
             return "全部日期"
-        return f"只看 {f[1]}" if f[0] == "day" else f"只看最近 {f[1]} 天（有量的）"
+        return f"只看 {f[1]}" if f[0] == "day" else f"只看 {f[1][0]} 到 {f[1][1]}" if f[0] == "span" else f"只看最近 {f[1]} 天（有量的）"
 
     def _filter_btn(self, b, icon, on, text=""):
         """📅、🏷：正在篩選時按鈕換成主色，不用看字就知道清單列的不是全部（v2.166.0）。"""
@@ -83,33 +83,26 @@ class RunsMixin:
             _swallowed()
 
     def set_date_filter(self, flt):
-        """None = 全部；("days", 7) = 最近 7 個有量的日子；("day", "2026-12-17") = 那一天。"""
+        """None = 全部；("days", 7) = 最近 7 個有量的日子；("day", "2026-12-17") = 那一天；("span", (第一天, 最後一天)) = 一段。"""
         self._date_filter = flt
-        self._filter_btn(self._date_btn, "📅", flt, "" if not flt else flt[1][5:] if flt[0] == "day" else f"{flt[1]} 天")
+        from .dayrail import short_filter
+        self._filter_btn(self._date_btn, "📅", flt, short_filter(flt))
         self._fill_tree()
         return flt
 
     def date_menu(self):
-        m = tk.Menu(self.root, tearoff=0)
-        m.add_command(label=("✓ " if not self._date_filter else "") + "全部日期", command=lambda: self.set_date_filter(None))
-        for n in (1, 3, 7):
-            on = self._date_filter == ("days", n)
-            m.add_command(label=("✓ " if on else "") + ("最近一天（有量的）" if n == 1 else f"最近 {n} 天（有量的）"),
-                          command=lambda n=n: self.set_date_filter(("days", n)))
-        days = self.run_days()
-        if days:
-            m.add_separator()
-            for d, n in days[:20]:
-                on = self._date_filter == ("day", d)
-                m.add_command(label=("✓ " if on else "") + f"{d}（{n} 筆）", command=lambda d=d: self.set_date_filter(("day", d)))
-        self._last_date_menu = m
-        try:
-            m.tk_popup(self._date_btn.winfo_rootx(), self._date_btn.winfo_rooty() + self._date_btn.winfo_height())
-        finally:
-            try:
-                m.grab_release()
-            except Exception:
-                _swallowed()
+        """📅：月曆（v2.216.0；以前是一串日期的選單）。"""
+        from . import calendar_ui
+        return calendar_ui.open_calendar(self)
+
+    def set_day_rail(self, on):
+        """清單左邊照日期分段的那一欄，開或關。記住。"""
+        self.gui_settings["day_rail"] = bool(on)
+        self._day_rail.fill()
+        if not on:
+            self._day_rail._room(back=True)
+        ST.save_settings(self.gui_settings)
+        self.status("清單左邊照日期分段（只量了一天的檔案不會出現）" if on else "清單左邊的日期收起來了（⊞ 可以再打開）", "ok")
 
     # ------------------------------------------------------------------ 🏷 只看某一組（v2.124.0）
     def group_ok(self, r, flt):
@@ -211,7 +204,8 @@ class RunsMixin:
         self._last_group_menu = m
         return m
 
-    def _visible_runs(self):
+    def _visible_runs(self, search=True):
+        """清單要列的 run。search=False：不管搜尋框的字（「只看」那一列要列出有哪些溫度、磁場可以選）。"""
         runs = self._bucket_runs()
         flt = getattr(self, "_date_filter", None)
         if flt and flt[0] == "days":                         # v2.103.0：「最近 N 天」的日子只算一次（以前每一筆都重算）
@@ -241,6 +235,8 @@ class RunsMixin:
         only = getattr(self, "_only_sel", None)
         if only is not None:                                 # 「只看選取」：只列按下時選的那幾筆（檢查有沒有選錯）
             runs = [r for r in runs if str(r.run_id) in only]
+        if not search:
+            return runs
         from ..core.runfilter import value_condition, split_runs
         want_, toks_ = split_runs(self.filter_var.get())     # v2.140.0：261, 289-290, 316 = 這幾筆都列出來
         if want_:
@@ -695,19 +691,25 @@ class RunsMixin:
         png = self._thumb_png_bytes(ds, r)
         return tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
 
-    def _thumb_png_bytes(self, ds, r, size=None):
-        """縮圖的 PNG（可以在背景執行緒呼叫：只用 Figure + Agg，不碰 Tk）。size = (寬, 高) 像素（v2.82.0：Telegram 用大一點的）。"""
+    def _thumb_png_bytes(self, ds, r, size=None, back=None):
+        """縮圖的 PNG（可以在背景執行緒呼叫：只用 Figure + Agg，不碰 Tk）。size = (寬, 高) 像素（v2.82.0：Telegram 用大一點的）。
+        back：放在畫面上的卡片裡，底色跟著介面（字也照介面放大；v2.216.0）。"""
         import base64
         import io
         import numpy as np
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         w, h = size or (T.px(230), T.px(140))
-        dpi = 100
-        fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor="white" if size else T.CARD)
+        dpi = 100 if back is None else 100 * T.PX
+        fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor=back or ("white" if size else T.CARD))
         FigureCanvasAgg(fig)
-        ax = fig.add_axes([0.17, 0.2, 0.79, 0.68 if len(ds.setpoints) > 1 else 0.75], facecolor=T.PLOT_DARK["bg"] if T.DARK and size is None else "white")
-        fs = 6.5 if size is None else 9
+        two = len(ds.setpoints) > 1
+        room = [0.17, 0.2, 0.79, 0.68 if two else 0.75]
+        if back:                                             # 卡片比清單旁邊的小圖大：邊上只留放得下刻度和軸名稱的寬度
+            left, low, right, up = (k * T.PX for k in (50, 32, 8, 20 if two else 8))
+            room = [left / w, low / h, 1 - (left + right) / w, 1 - (low + up) / h]
+        ax = fig.add_axes(room, facecolor=T.PLOT_DARK["bg"] if T.DARK and (size is None or back) else "white")
+        fs = 6.5 if size is None else 7.5 if back else 9
         if len(ds.setpoints) == 1:
             c = ds.curve()
             x, y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
@@ -841,7 +843,7 @@ class RunsMixin:
         if cls in ("Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text", "Listbox", "Treeview",
                    "Scale", "TScale", "Menu", "TNotebook") or not self.db or w.winfo_toplevel() is not self.root:
             return None
-        return self._nav_runs(step)
+        return self._key_sel.from_anywhere(event, step) or self._nav_runs(step)
 
     def _row_of(self, k, r, ctx):
         """清單的一列：(列 id, 每一欄的字, 標籤)。k = 第幾列（隔列換底色）。ctx = _row_ctx()。"""
@@ -961,9 +963,12 @@ class RunsMixin:
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
         try:
-            from . import device_ui, pickbar as PB, offset_ui as SH
+            from . import condchips, device_ui, listfilter, pickbar as PB, offset_ui as SH
+            condchips.refresh(self)                              # 「只看」那一列（v2.216.0）
+            self._day_rail.fill()                                # 左邊的日期（v2.216.0）
             PB.refresh(self)
             device_ui.refresh(self)
+            listfilter.refresh(self)                             # 一筆都不剩：寫為什麼、點一下看全部（v2.216.0）
             SH.queue(self)                                   # 每張磁場圖的偏移：背景慢慢算（v2.185.0）
         except Exception:
             _swallowed()
@@ -1002,7 +1007,7 @@ class RunsMixin:
                 ex._lta_open = False
                 ex.configure(fg=T.FAINT)
                 one_line(ex, self._search_ex_text)
-                if self._small_screen() and ex.winfo_manager():
+                if ex.winfo_manager():
                     ex.pack_forget()
         except tk.TclError:
             pass
@@ -1216,6 +1221,9 @@ class RunsMixin:
         hv = tk.BooleanVar(value=bool(self.gui_settings.get("hide_empty")))
         m.add_checkbutton(label=f"藏起還沒有資料點的 run（現在 {n_empty} 筆）", variable=hv, command=lambda: self.set_hide_empty(hv.get()))
         m._hide_empty_var = hv
+        dv = tk.BooleanVar(value=bool(self.gui_settings.get("day_rail", True)))
+        m.add_checkbutton(label="左邊照日期分段", variable=dv, command=lambda: self.set_day_rail(dv.get()))
+        m._day_var = dv
         m.add_command(label="欄寬回到自動", command=self.reset_col_widths)
         self._cols_menu = m                             # 測試用
         return m
@@ -1337,6 +1345,8 @@ class RunsMixin:
             self.status(f"選取的 {len(held)} 筆被篩選藏起來了（圖先留著）；取消篩選就會選回來", "info")
             return
         self._update_count()
+        self._key_sel.seen()
+        self._day_rail.paint()                             # 選的是哪一天的：那一塊換成主色的淡色
         self._update_feature_compat()
         self._refresh_item_table()
         fast, self._nav_fast = getattr(self, "_nav_fast", False), False

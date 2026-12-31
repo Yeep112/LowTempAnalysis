@@ -124,8 +124,9 @@ def refresh(app):
         ex = getattr(app, "_search_ex", None)
         if ex is not None and ex.winfo_manager():
             ex.pack_forget()
-        if not row.winfo_manager():
-            row.pack(fill="x", after=app._search_row, pady=(T.px(2), 0))
+        if not row.winfo_manager():                            # 「只看」那一列在的時候放它下面：正在點的那幾顆不會跳走
+            cond = getattr(app, "_cond_row", None)
+            row.pack(fill="x", after=cond if cond is not None and cond.winfo_manager() else app._search_row, pady=(T.px(2), 0))
     except tk.TclError:
         _swallowed()
 
@@ -169,11 +170,15 @@ def pick(app, add=False):
 
 
 def select(app, ids):
-    """選這幾筆（被篩選藏起來的：先把搜尋框清掉）。回傳真的選到的。"""
+    """選這幾筆（被篩選藏起來的：先把搜尋框清掉，還看不到就回到全部）。回傳真的選到的。"""
     want = [str(i) for i in ids]
     if any(not app.tree.exists(i) for i in want) and app.filter_var.get().strip():
         app.filter_var.set("")
         flush(app)
+    here = {str(r.run_id) for r in app._bucket_runs()}
+    if any(i in here and not app.tree.exists(i) for i in want):
+        from .listfilter import clear
+        clear(app, [i for i in want if i in here])
     if getattr(app, "_only_sel", None) is not None:
         app.toggle_only_selected(False)
     shown = [i for i in want if app.tree.exists(i)]

@@ -104,6 +104,48 @@ def wrap_lines(text, width, measure):
     return out
 
 
+_STOP, _PAUSE = frozenset("。；！？"), frozenset("，、：）」】")
+
+
+def even_lines(text, width, measure, most=4):
+    """標題、滑鼠提示用（v2.216.0，Balanced text）：行數和 wrap_lines 一樣，但是每一行差不多長、盡量斷在標點後面。
+    以前「檢查有沒」「有選錯（…」：上面一行塞滿、一個詞被拆成兩半。一段超過 most 行的（長的說明）照舊。"""
+    out = []
+    for para in str(text or "").split("\n"):
+        got = wrap_lines(para, width, measure)
+        out += _even(para, width, measure, len(got)) or got if 2 <= len(got) <= most else got
+    return out
+
+
+def _even(para, width, measure, lines):
+    """分成 lines 行：每一行和平均差多少 ＋ 斷在標點以外的地方要扣分，加起來最小的那一種。排不出來 → None。"""
+    ps = _pieces(para)
+    n, at = len(ps), [0.0]
+    for p in ps:
+        at.append(at[-1] + measure(p))
+    trim = [measure(p) - measure(p.rstrip(" ")) if p.endswith(" ") else 0.0 for p in ps]      # 行尾的空白不算寬
+    fine = [0.0 if e in _STOP else 0.15 if e in _PAUSE else 0.45 for e in (p.rstrip(" ")[-1:] for p in ps)]
+    mean = at[-1] / lines
+    best = {0: (0.0, ())}                                                    # 放了幾塊 → (扣多少, 在哪裡斷)
+    for k in range(1, lines + 1):
+        nxt = {}
+        for i, (cost, cuts) in best.items():
+            for j in range(i + 1, n + 1):
+                w = at[j] - at[i] - trim[j - 1]
+                if w > width:
+                    break
+                if (j == n) != (k == lines):
+                    continue
+                c = cost + abs(w - mean) / width + (0.0 if j == n else fine[j - 1])
+                if j not in nxt or c < nxt[j][0]:
+                    nxt[j] = (c, cuts + (j,))
+        best = nxt
+    if n not in best:
+        return None
+    cuts = (0, *best[n][1])
+    return ["".join(ps[i:j]).rstrip(" ") for i, j in zip(cuts, cuts[1:])]
+
+
 def clamp_lines(text, width, lines, measure):
     """分行，最多 lines 行；放不下的在最後一行加「…」→ (一整段文字, 有沒有切掉)。"""
     got = wrap_lines(text, width, measure)

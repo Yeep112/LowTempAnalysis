@@ -4,6 +4,8 @@ from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
 
+from ..core import gapless as GL
+from ..core import stylekey as SK
 from ..core.common import clean_sort, derivative
 from ..core.measurement import si_scale, derivative_unit, deriv_symbol, deriv_times, PREFIX_CHOICES
 
@@ -118,13 +120,14 @@ JUMP_NOTE = ("I–V 斷開的地方 = 電壓在那個電流跳過去（switching
              "中間沒有量到的點，所以不畫線；dV/dI 在那一段也沒有資料")
 
 
-def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
-    """畫去程（實線）和回程（虛線）；圖例只出現一次，滑鼠讀值、標亮都算同一筆。"""
+def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, rid=None, **kw):
+    """畫去程（實線）和回程（虛線）；圖例只出現一次，滑鼠讀值、標亮都算同一筆。rid：哪一筆（自己移除的點，線直接接到下一點；v2.216.0）。"""
     out = []
     first = True
     for xs, ys, back in ((fx, fy, False), (bx, by, True)):
         if not len(xs):
             continue
+        xs, ys = GL.curve(rid, xs, ys)
         style = dict(kw)
         if back and style.get("ls", "-") not in ("none", "None", ""):
             style["ls"] = "--"
@@ -266,8 +269,9 @@ def erasable_on_line(ax, it, c, xs_raw, fx, fy, bx=(), by=(), sx=1.0, sweep=None
 # ---------------------------------------------------------------------------
 # 取資料
 # ---------------------------------------------------------------------------
-def set_aside(ax, x, y, sx=1.0, sy=1.0):
-    """單獨跳開的點（前後一樣高、只有這一兩點跳開）不拿來算：畫成空心灰點 → (那幾點改成 NaN 的 y, 幾點)（v2.207.0；和「電阻 R（直線擬合）」同一套 linefit.calm）。"""
+def set_aside(ax, x, y, sx=1.0, sy=1.0, owner=None):
+    """單獨跳開的點（前後一樣高、只有這一兩點跳開）不拿來算：畫成空心灰點 → (那幾點改成 NaN 的 y, 幾點)（v2.207.0；和「電阻 R（直線擬合）」同一套 linefit.calm）。
+    owner：圖例的哪一項（點那一項時一起藏）；圖例會寫空心是什麼（stylekey，v2.216.0）。"""
     from ..core import linefit as LF
     x, y = np.asarray(x, float), np.asarray(y, float)
     k = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
@@ -275,7 +279,7 @@ def set_aside(ax, x, y, sx=1.0, sy=1.0):
     if not len(out):
         return y, 0
     if ax is not None:
-        ax.plot(x[out] / sx, y[out] / sy, "o", ms=4, mfc="none", mec="0.6", mew=0.8, gid="nohover")
+        SK.note(ax.plot(x[out] / sx, y[out] / sy, "o", ms=4, mfc="none", mec="0.6", mew=0.8, gid="nohover", label="_nolegend_")[0], SK.ASIDE, owner)
     y = y.copy()
     y[out] = np.nan
     return y, len(out)

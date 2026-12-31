@@ -605,7 +605,8 @@ class ScrollFrame(tk.Frame):
         self.sb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.body = tk.Frame(self.canvas, bg=bg)
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
-        self.canvas.configure(yscrollcommand=self.sb.set)
+        from . import edges
+        edges.attach(self.canvas, self.sb.set, bg=bg)     # v2.216.0：上面、下面還有東西的時候，靠邊有一條淡淡的陰影
         self.canvas.pack(side="left", fill="both", expand=True)
         self.sb.pack(side="right", fill="y")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
@@ -1746,6 +1747,9 @@ class Tooltip:
             self.win = tk.Toplevel(self.widget)
             self.win.wm_overrideredirect(True)
             self.win.wm_geometry(f"+{x}+{y}")
+            from . import wrapfix as WF
+            if WF.ON["on"]:                                                 # v2.216.0：每一行差不多長（以前第一行塞滿、最後一行剩幾個字）
+                text = WF.fold(text, T.font(9), T.px(self.wrap), even=True)
             tk.Label(tip_box(self.win), text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
                      wraplength=T.px(self.wrap), padx=T.px(10), pady=T.px(6)).pack()
             paint_now(self.win)

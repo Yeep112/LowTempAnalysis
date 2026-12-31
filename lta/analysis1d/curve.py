@@ -47,7 +47,7 @@ def curve(fig, items, p):
             continue
         off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
         fx, fy, bx, by = split_sweep(c.x.values / sx, c.y.values / sy + off, p.get("sweep", SWEEP_MODES[0]))
-        drawn += len(plot_sweep(ax, fx, fy, bx, by, it.color, it.label, lw=1.3, **style_kw(p["style"])))
+        drawn += len(plot_sweep(ax, fx, fy, bx, by, it.color, it.label, lw=1.3, rid=it.run_id, **style_kw(p["style"])))
         erasable_curve(ax, it, c, sx, sy, off, p.get("sweep", SWEEP_MODES[0]))
         if not overlay:
             ax.set_title(it.label, fontsize=9)

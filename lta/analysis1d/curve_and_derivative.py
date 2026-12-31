@@ -84,7 +84,7 @@ def _cd(fig, items, p, twin):
         lab = f"{it.label}（曲線，右軸）" if twin else it.label
         ln = plot_sweep(ax1, *split_sweep(c.x.values / sx, c.y.values / sy + k * p["offset_c"],
                                           p.get("sweep", SWEEP_MODES[0])),
-                        contrast_color(it.color) if (twin and single) else it.color, lab, **ckw)
+                        contrast_color(it.color) if (twin and single) else it.color, lab, rid=it.run_id, **ckw)
         for l_ in ln:
             l_.lta_owner_label = it.label
         erasable_curve(ax1, it, c, sx, sy, k * p["offset_c"], p.get("sweep", SWEEP_MODES[0]))

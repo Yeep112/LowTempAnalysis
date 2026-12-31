@@ -3,6 +3,7 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
+from ..core import gapless as GL
 from ..core import limits as LM
 from ..core import oneway as OW
 from ..core.registry import P, Result, analysis, sections, sharp
@@ -219,10 +220,11 @@ def switching(fig, items, p):
     if np.size(S) and np.isfinite(S[-1]):
         ax._lta_last_scan = ("h" if sw else "v", float(S[-1]))     # 量測中：最新量到的那一條（介面畫細線）
     o = np.argsort(S)
-    ln_p, = ax2.plot(S[o], Ip[o] / cs, "o-", ms=3, label="Ic+" if 1 in sides else "_nolegend_")
+    far = {s_: LM.past(it, p, s_, S[o] * v.s_scale + v.origin) for s_ in (1, -1)}
+    ln_p, = ax2.plot(*GL.join(S[o], Ip[o] / cs, stop=far[1]), "o-", ms=3, label="Ic+" if 1 in sides else "_nolegend_")      # 少幾個磁場：線接到下一點（v2.216.0）
     ln_n = None
     if neg:
-        ln_n, = ax2.plot(S[o], In[o] / cs, "s-", ms=3, label="|Ic−|")
+        ln_n, = ax2.plot(*GL.join(S[o], In[o] / cs, stop=far[-1]), "s-", ms=3, label="|Ic−|")
         see_both(ln_p, ln_n)
     ax2.set_xlabel("" if axR is not None else v.s_label)
     ax2.set_ylabel(f"Ic ({cu})")
@@ -667,11 +669,11 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
         t = state["thr"]
         ip, im = ic_rows(I, V, method, t, sm, pts_n is not None, win, 0, bg_sub)
         (pts_p.set_xdata if sw else pts_p.set_ydata)(ip / v.f_scale)
-        ln_p.set_ydata((ip[o] + off) / cs)
+        ln_p.set_data(*GL.join(S[o], (ip[o] + off) / cs))
         if pts_n is not None:
             (pts_n.set_xdata if sw else pts_n.set_ydata)(-im / v.f_scale)
             if ln_n is not None:
-                ln_n.set_ydata((im[o] - off) / cs)
+                ln_n.set_data(*GL.join(S[o], (im[o] - off) / cs))
         if alt_lines:                                    # 比較的虛線（另一種扣 / 不扣）也跟著門檻重算
             ap, an = ic_rows(I, V, method, t, sm, alt_lines.get("n") is not None, win, 0, alt_lines["bg"])
             alt_lines["p"].set_ydata((ap[o] + off) / cs)

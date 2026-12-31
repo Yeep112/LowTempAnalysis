@@ -5,6 +5,7 @@ notebook 的做法是 10 次多項式擬合原始資料、再相減；這裡可�
 import numpy as np
 from ..core.lazy import savgol_filter
 
+from ..core import gapless as GL
 from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis, item_value
 from ._common import curves_of, axis_scale, PREFIXES, shade_range, SPAN_HINT
@@ -72,7 +73,7 @@ def background_subtract(fig, items, p):
         res_list.append((it, x, r))
         rows += [[it.run_id, it.T, a, b, cc, d] for a, b, cc, d in zip(x, y, bg, r) if np.isfinite(a)]
         if ax_d is not None:
-            ax_d.plot(x / sx, y / sy, color=it.color, lw=1.2, label=it.label)
+            ax_d.plot(*GL.curve(it.run_id, x / sx, y / sy), color=it.color, lw=1.2, label=it.label)
             ax_d.plot(x / sx, bg / sy, "--", color=it.color, lw=1, gid="nohover", label=f"_{it.label} 背景")
     sr, u = si_scale(np.concatenate([r for _, _, r in res_list]) if res_list else [1.0], curves[0].y.unit) \
         if str(p["ypre"]) == PREFIXES[0] else (sy, yl[yl.rfind("(") + 1:-1] if yl.endswith(")") else "")      # 殘差常常比原本的訊號小很多：自己挑單位（v2.165.0）
@@ -81,7 +82,7 @@ def background_subtract(fig, items, p):
     offs, step = stacking.stack([r / sr for _, _, r in res_list], 0.0, p["offset"], p.get("curve_offsets", ""),
                                 p.get("stack_auto", False) and len(res_list) > 1)
     for (it, x, r), off in zip(res_list, offs):
-        ax_r.plot(x / sx, r / sr + off, color=it.color, lw=1.2, label=it.label)
+        ax_r.plot(*GL.curve(it.run_id, x / sx, r / sr + off), color=it.color, lw=1.2, label=it.label)
     for ax in (ax_d, ax_r):
         if ax is not None and (lo is not None or hi is not None):
             shade_range(ax, lo if lo is not None else -np.inf, hi if hi is not None else np.inf, sx)

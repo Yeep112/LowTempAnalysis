@@ -14,7 +14,7 @@ import re
 
 import numpy as np
 
-from ..core import fridgelog as FL, oneway as OW, stacking
+from ..core import fridgelog as FL, gapless as GL, limits as LM, oneway as OW, stacking, stylekey as SK
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections, sharp
 from . import _izero as I0
@@ -486,7 +486,7 @@ def ic_overlay(fig, items, p):
         for m in d.get("each", ()) if what == WHATS[0] else ():            # 平均過的：細線 = 原本的每一筆
             for key in d["on"]:
                 if key in m:
-                    ax.plot(m["x"], m[key] / cs + off, "-", lw=0.6, color=col, alpha=0.4, gid="nohover", label="_nolegend_")
+                    SK.note(ax.plot(*GL.join(m["x"], m[key] / cs + off), "-", lw=0.6, color=col, alpha=0.4, gid="nohover", label="_nolegend_")[0], SK.AVERAGED, d["label"])
         for key in d["on"] if errs else ():                                # ±（v2.199.0）
             y, e = d[key] / cs + off, _err(d, key) / cs
             if np.isfinite(y).sum() > 60:
@@ -495,7 +495,8 @@ def ic_overlay(fig, items, p):
                 ax.errorbar(d["x"], y, yerr=e, fmt="none", ecolor=col, elinewidth=0.9, capsize=2, alpha=0.7, label="_nolegend_", zorder=0.9)
         for j, key in enumerate(d["on"]):
             hollow = key == "n" and not all_neg                             # 只有 |Ic⁻| 的圖照舊用實心
-            ax.plot(d["x"], d[key] / cs + off, ls=ls if not hollow else (":" if ls == "-" else "none"),
+            far = LM.past(it, p, -1 if key == "n" else 1, (d["x"] + d.get("b0", 0.0)) * ps)
+            ax.plot(*GL.join(d["x"], d[key] / cs + off, stop=far), ls=ls if not hollow else (":" if ls == "-" else "none"),
                     marker=mk, ms=ms, lw=1.0, color=col, mfc="none" if hollow else col, label=d["label"] if j == 0 else None)
         more = [_err(d, k_) / cs for k_ in ("p", "n")] if errs else []
         rows += [[_who(d) if "runs" in d else it.run_id, d["label"], x, a / cs, b / cs, off, *(e[j] for e in more)] for j, (x, a, b) in enumerate(zip(d["x"], d["p"], d["n"]))]
@@ -541,6 +542,7 @@ def ic_overlay(fig, items, p):
         allx = np.concatenate([d["x"] for d in data]) if data else np.array([0.0])
         ax.set_xlim(lo if lo is not None else np.nanmin(allx), hi if hi is not None else np.nanmax(allx))
     ax.set_title(f"Ic({plain(m0.slow.sym)}) 疊圖：{method.split('（')[0]}", fontsize=9)
+    SK.add(ax)
     if p.get("label_at", LABEL_AT[0]) == LABEL_AT[1]:   # 標籤寫在曲線旁邊：一條右端、一條左端（像論文的疊圖）
         for n, (d, off, col) in enumerate(zip(data, offs, colors)):
             y = d[lead(d)] / cs + off
@@ -692,7 +694,7 @@ def _pairs_of(data):
 
 def _label_lines(data, p):
     """好幾個溫度的 Ic 不照溫度排：溫度可能標錯（core/order_t.py，v2.206.0）→ 幾行提醒。"""
-    from ..core import limits as LM, order_t as OT
+    from ..core import order_t as OT
     rows = []
     for d in data:
         it = d["it"]
@@ -866,7 +868,7 @@ def _fit_table(axf, fits, us, cu, cs, ps=1.0):
     axf.set_yticklabels([q["label"] for q in fits], fontsize=7)
     axf.invert_yaxis()
     axf.set_xlabel(f"ΔB ({us})")
-    axf.set_title("擬合的週期", fontsize=9)
+    axf.set_title("擬合的週期" + ("（空心 = 不可信）" if any(q["f"]["why"] for q in fits) else ""), fontsize=9)
     axf.grid(axis="x", alpha=0.3)
     from ..core import fitreport as FR
     out = ["Fraunhofer 擬合（每筆分開，± 是 1σ 擬合誤差）："]

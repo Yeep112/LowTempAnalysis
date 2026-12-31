@@ -8,6 +8,8 @@
   μ     場效遷移率 = gm · L / (W · Ci · |Vds|)，Ci = ε0 εr / t_ox（填了 L、W 才算）
   ΔVth  正反掃的 Vth 差（遲滯）
 """
+from ..core import gapless as GL
+from ..core import stylekey as SK
 from ..core.quiet import swallowed as _swallowed
 import re
 
@@ -317,7 +319,7 @@ def transfer_curve(fig, items, p):
             vg, i = vg_all[a:b], i_all[a:b]
             o = np.argsort(vg)
             vg, i = vg[o], i[o]
-            size, n_hop = set_aside(ax_lin, vg, np.abs(i), 1.0, si)
+            size, n_hop = set_aside(ax_lin, vg, np.abs(i), 1.0, si, it.label)
             i = size * np.sign(i)
             if n_hop:
                 notes.append((it.run_id, said(n_hop)))
@@ -335,7 +337,7 @@ def transfer_curve(fig, items, p):
                 y = np.abs(i) / (si if ax is ax_lin else 1.0)
                 if ax is ax_log:
                     y = np.where(y > 0, y, np.nan)
-                ln, = ax.plot(vg, y, ls, color=it.color, lw=1.3, label=lab)
+                ln, = ax.plot(*GL.join(vg, y, gone=~np.isfinite(size), small=False), ls, color=it.color, lw=1.3, label=lab)      # 跳開、不算的點：線接到下一點（v2.216.0）
                 ln.lta_owner_label, ln.lta_back = it.label, not fwd
             if ax_lin is not None and p["tangent"] and np.isfinite(m["vth"]):
                 xx = np.array([m["vth"], m["vg_gm"] + 0.3 * (m["vg_gm"] - m["vth"])])
@@ -392,6 +394,7 @@ def transfer_curve(fig, items, p):
         ax_log.set_ylabel("|I| (A)")
     main = ax_lin if ax_lin is not None else ax_log
     keyed = add_sweep_key(main)
+    keyed = bool(SK.add(main)) or keyed
     if len(items) > 1 or keyed:
         main.legend(fontsize=8)
     lines.append("")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 
 def parse_color(text):
@@ -126,6 +127,15 @@ def luminance(c):
 def contrast(c1, c2):
     a, b = sorted((luminance(c1), luminance(c2)), reverse=True)
     return (a + 0.05) / (b + 0.05)
+
+
+@lru_cache(maxsize=512)
+def legible(fg, bg, need=4.5):
+    """小字在這個底色上看不看得清楚（4.5：1）：不夠就往黑或白靠，剛好夠就停；本來就夠的原樣（v2.216.0）。"""
+    if contrast(fg, bg) >= need:
+        return fg
+    end = "#000000" if luminance(bg) > 0.179 else "#ffffff"          # 亮度 0.179：黑字、白字一樣清楚的地方，兩邊都至少 4.58：1
+    return next((c for c in (mix(fg, end, k / 10) for k in range(1, 10)) if contrast(c, bg) >= need), end)
 
 
 def readable_on(bg, prefer="#ffffff", dark="#111827"):

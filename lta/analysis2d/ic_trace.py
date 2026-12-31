@@ -15,11 +15,13 @@ import numpy as np
 from ..core import measurement as M
 from ..core import bulkline as BL
 from ..core import fridgelog as FL
+from ..core import gapless as GL
 from ..core import ridge as RD
 from ..core import junction as JN
 from ..core import limits as LM
 from ..core import oneway as OW
 from ..core import smallstep as SS
+from ..core import stylekey as SK
 from ..core.legs import step_of
 from ..core.registry import Drag, P, Result, analysis, sharp
 from . import _at_field as AF
@@ -1090,6 +1092,13 @@ def item_parts(m, p, fs, run=None):
     return out
 
 
+def torn(q):
+    """畫線的時候（gapless）：哪幾個磁場是自己刪的（再寬也接起來）、哪幾個不能接過去（電流沒掃到 Ic、那裡沒有超導）。"""
+    n = len(q["B"])
+    flag = lambda key: np.asarray(q[key], bool) if len(q.get(key, ())) == n else np.zeros(n, bool)      # noqa: E731
+    return dict(gone=np.isin(np.arange(n), [*q.get("off_v", ()), *q.get("off_d", ())]), stop=flag("beyond") | flag("dead"))
+
+
 def tracer(p, fs):
     """→ trace(一邊的 side_map) = 描一次、分兩種 Ic（不看手動改的）；給重掃的先平均電壓再找小台階用（v2.213.0）。"""
     lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
@@ -1750,12 +1759,12 @@ def ic_trace(fig, items, p):
     def dots(ax, q, kind, x, col, skip=None, **kw):
         """一條描出來的線 + 排除的（紅 ×）+ 手動移過的（◆，可以再拖）；把點記下來給滑鼠點（skip = 這幾個磁場的不記：同一個地方有另一條線）。"""
         fill, before = q["fill"] if kind == "d" else np.zeros(len(x), bool), len(ax.lines)
-        y = np.where(fill, np.nan, q[kind] / fs)
-        ln, = ax.plot(x, y, color=col, **kw)
+        y, t_ = np.where(fill, np.nan, q[kind] / fs), torn(q)
+        ln, = ax.plot(*GL.join(x, y, t_["gone"], t_["stop"] | fill), color=col, **kw)      # 刪掉的、描不到的磁場：線直接接到下一點（v2.216.0）
         if fill.any() and (ax in overs.values() or "v" not in want):              # 用原始的 V 補的：空心、細線；色圖上原始的 V 自己有一條，不用再畫
             edge = np.convolve(fill, [1, 1, 1], "same") > 0                   # 多畫旁邊那一點，線才接得起來
             ax.plot(x, np.where(edge, q[kind] / fs, np.nan), color=col, lw=0.8, ls=":", gid="nohover")
-            ax.plot(x[fill], (q[kind] / fs)[fill], ls="none", marker=kw.get("marker") or "o", ms=kw.get("ms", 3), mfc="none", mec=col, mew=0.8, gid="nohover")
+            SK.note(ax.plot(x[fill], (q[kind] / fs)[fill], ls="none", marker=kw.get("marker") or "o", ms=kw.get("ms", 3), mfc="none", mec=col, mew=0.8, gid="nohover")[0], SK.FILLED)
             for j in np.flatnonzero(fill):                                    # 點它 = 排除原始的 V 的那一點（那裡沒有 dV/dI 的點）
                 pts.append((float(x[j]), float(q[kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], "v", q["swap"][j]), ax, j in q["moved_v"], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
         step = float(np.median(np.diff(q["g"]))) / fs
@@ -1782,12 +1791,12 @@ def ic_trace(fig, items, p):
                                tip="手動移過的點：上下拖曳修改；點一下再按 ↑ ↓ 細調；右鍵恢復自動或排除")
         if both_sides and ax in overs.values():                               # 點圖例的「I > 0」：那一邊全部一起藏
             for a_ in ax.lines[before:]:
-                a_.lta_groups = (SIDE_KEY[q["side"]],)
+                a_.lta_groups = (*(getattr(a_, "lta_groups", None) or ()), SIDE_KEY[q["side"]])
         if "far" in q:                                                         # 平均過的：點它 = 刪掉離其他幾張最遠的那一張的那一點；細線 = 原本的每一張
             pts.extend((float(x[j]), float(y[j]), pid_at(q, j, kind), ax, False, ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]) for j in np.flatnonzero(np.isfinite(y)))
             for m in q["each"]:
                 if not many:
-                    ax.plot(m["B"] / ss, m[kind] / fs, "-", color=col, lw=0.6, alpha=0.4, gid="nohover", label="_nolegend_")
+                    SK.note(ax.plot(*GL.join(m["B"] / ss, m[kind] / fs, **torn(m)), "-", color=col, lw=0.6, alpha=0.4, gid="nohover", label="_nolegend_")[0], SK.AVERAGED)
                 off = m["off_" + kind]
                 if off:
                     crossed(ax, m["B"][off] / ss, m["raw_" + kind][off] / fs)
@@ -1869,7 +1878,7 @@ def ic_trace(fig, items, p):
         ax.set_title(KINDS[kind] + ("（虛線 I < 0：電流、磁場都反過來）" if many and pos and neg and p.get("tr_flip") and full else ""), fontsize=9)
         ax.set_xlabel(v0.s_label)
         if any(np.isfinite(q[kind]).any() for q in parts) and (not many or ax is first):
-            n_ = len(groups) + 2 * both_sides
+            n_ = len(groups) + 2 * both_sides + SK.add(ax)
             wide = min(n_, 3 if n_ <= 9 else 4)                             # 一列幾項：名字後面有 run 編號，比較長
             rows = -(-n_ // wide)
             if many:                                                       # 圖例橫著放在最上面，留一條空的給它：放角落會壓到線

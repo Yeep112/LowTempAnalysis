@@ -330,11 +330,10 @@ def _elements(style, im):
     for kind in ("check", "radio"):
         make(f"Lta.{kind}", f"{kind}:0", ("selected", "disabled", f"{kind}:1d"), ("selected", f"{kind}:1"), ("active", f"{kind}:0a"), sticky="", width=T.px(21))
     for o in "vh":
-        b = T.px(4)
         bb = (0, T.px(8)) if o == "v" else (T.px(8), 0)
         # 名字最後一段一定要是 thumb / trough：ttk 照名字找滑塊來擺位置、判斷按到哪裡（v2.141.0 取成 vthumb → 滑塊永遠整條、拖不動）
         make(f"Lta{o}.thumb", f"{o}thumb:n", ("disabled", f"{o}thumb:d"), ("active", f"{o}thumb:a"), ("pressed", f"{o}thumb:a"), border=bb, sticky="nsew", padding=0)
-        make(f"Lta{o}.trough", f"{o}trough", border=b, sticky="nsew", padding=0)      # 沒寫 padding = 用 border：捲軸會胖一倍、圖變窄
+        make(f"Lta{o}.trough", f"{o}trough", border=bb, sticky="nsew", padding=0)      # 沒寫 padding = 用 border：捲軸會胖一倍、圖變窄。v2.216.0：border 要包住整個圓頭，不然軌道每隔一截就有一個小缺口
     make("Ltas.trough", "scale:rail", border=(T.px(6), 0), sticky="we", padding=0)
     make("Ltas.slider", "scale:n", ("pressed", "scale:p"), ("active", "scale:a"), sticky="", padding=0)
     make("Lta.tab", "tab:n", ("selected", "tab:s"), ("active", "tab:a"), border=(T.px(12), T.px(10), T.px(12), T.px(6)), sticky="nsew", width=1, height=1, padding=0)

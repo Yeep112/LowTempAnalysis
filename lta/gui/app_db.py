@@ -594,15 +594,14 @@ class DbMixin:
         return info
 
     def select_run_ids(self, ids):
-        """切到這幾筆 run 的量測方式、種類並選取（篩選把它藏起來時先清掉篩選）。"""
+        """切到這幾筆 run 的量測方式、種類並選取（篩選把它藏起來時先回到全部）。"""
         infos = [self.db.info(r) for r in ids]
         first = infos[0]
         self.probe_bar.select(first.probe)
         self.kind_bar.select("1D" if not first.is_2d else f"2D:{first.condition}")
+        from .listfilter import clear
+        clear(self, ids)
         shown = set(self.tree.get_children())
-        if any(str(r) not in shown for r in ids):
-            self.filter_var.set("")
-            shown = set(self.tree.get_children())
         missing = [str(r) for r in ids if str(r) not in shown]
         if missing:
             raise ValueError(f"清單裡找不到 run {', '.join(missing)}（可能量測方式或種類不同，請分開選）")

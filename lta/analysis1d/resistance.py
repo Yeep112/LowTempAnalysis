@@ -3,6 +3,7 @@ import numpy as np
 
 from ..core import fitreport as FR
 from ..core import linefit as LF
+from ..core.stylekey import ASIDE
 from ..core.measurement import si_scale
 from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis
@@ -27,7 +28,7 @@ def resistance(fig, items, p):
     gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
     ax_c = fig.add_subplot(gs[0])
     ax_r = fig.add_subplot(gs[1])
-    pts, lines, rows, fits, bent = [], [], [], [], False
+    pts, lines, rows, fits, bent, hops = [], [], [], [], False, False
     for it, c in zip(items, curves):
         x, y = c.x.values, c.y.values
         m = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
@@ -46,6 +47,7 @@ def resistance(fig, items, p):
         out = ~m & ~hop & np.isfinite(x) & np.isfinite(y)
         if hop.any():
             ax_c.plot(x[hop] / sx, y[hop] / sy, "o", ms=4, mfc="none", mec="0.6", mew=0.8, gid="nohover")
+            hops = True
         if out.any():                                   # 範圍外的點淡淡地畫（拖曳選範圍時看得到全部）
             ax_c.plot(x[out] / sx, y[out] / sy, ".", ms=2, color=it.color, alpha=0.25, gid="nohover")
         ax_c.plot(x[m] / sx, y[m] / sy, ".", ms=3, color=it.color, label=it.label)
@@ -95,6 +97,8 @@ def resistance(fig, items, p):
         actions.append((f"只用中間 ±{lim:g}（小電流的電阻）", lambda app, v=lim: app.set_params(
             {"lo": f"{-v:g}", "hi": f"{v:g}"}, f"電阻：只用中間 ±{v:g} 擬合（Ctrl+Z 復原）")))
         lines.append("（整段不是一條直線：這個 R 是超導和正常態混在一起的平均。要小電流的電阻 → 圖上方「只用中間」）")
+    if hops:                                                  # 這一張沒有圖例：寫在角落（v2.216.0）
+        ax_c.annotate(ASIDE, (1, 0), xycoords="axes fraction", xytext=(-4, 4), textcoords="offset points", ha="right", va="bottom", fontsize=7, color="0.4", gid="nohover")
     shade_range(ax_c, lo, hi, sx)
     ax_c.set_xlabel(xl)
     ax_c.set_ylabel(yl)

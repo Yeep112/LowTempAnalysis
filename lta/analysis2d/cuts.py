@@ -6,6 +6,7 @@
 import numpy as np
 from matplotlib import colormaps
 
+from ..core import gapless as GL
 from ..core.common import cmap_n
 from ..core.registry import P, Result, analysis, sections
 from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on, shift_actions, before_label, B0_SECTION, cross_param, b0_status, STACK_SECTION
@@ -235,7 +236,7 @@ def position_cuts(fig, items, p):
                                      p.get("stack_auto", False))
     labels_out = [f"{S_round[k]:+.3g} {unit_s}" for k in sel]
     for n, (x, y) in enumerate(curves_xy):
-        ax.plot(x, y + offs[n], color=colors(n), lw=1.1, label=labels_out[n])
+        ax.plot(*GL.curve(it.run_id, x, y + offs[n]), color=colors(n), lw=1.1, label=labels_out[n])
     lines = [v.note] if v.note else []
     lines.append(f"選到 {len(sel)} 個位置（資料間距 {spacing:.4g}）")
     lines += notes

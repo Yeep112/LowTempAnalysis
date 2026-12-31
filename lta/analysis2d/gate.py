@@ -11,6 +11,7 @@ import numpy as np
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
 from ..core import evidence as EV
+from ..core import gapless as GL
 from ..core import fitreport as FR
 from ..core.physics import fmt_pm
 from ._common import (cmap_param, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, log_after, smooth_rows,
@@ -287,21 +288,21 @@ def ic_vs_gate(fig, items, p):
     if icrn:                                                    # v2.85.0：Ic·R_N（μV）
         _R0, RN = resistance_vs_slow(I, V, 5.0, float(p.get("rn_pct", 80.0)))
         icrn_p, icrn_n = Icp * RN * 1e6, -Icn * RN * 1e6
-        ax2.plot(S[o], icrn_p[o], "o-", ms=3, label="Ic+·R_N")
+        ax2.plot(*GL.join(S[o], icrn_p[o]), "o-", ms=3, label="Ic+·R_N")
         if p["negative"]:
-            ax2.plot(S[o], icrn_n[o], "s-", ms=3, label="|Ic−|·R_N")
+            ax2.plot(*GL.join(S[o], icrn_n[o]), "s-", ms=3, label="|Ic−|·R_N")
         ax2.set_ylabel("Ic·R_N (μV)")
         imax = float(np.nanmax(np.abs(I))) if np.isfinite(I).any() else np.nan
         icmax = float(np.nanmax(np.abs(np.concatenate([Icp, Icn])))) if np.isfinite(np.concatenate([Icp, Icn])).any() else np.nan
         if np.isfinite(imax) and np.isfinite(icmax) and imax < 2 * icmax:
             extra.append(f"⚠ 電流只掃到 Ic 的 {imax / icmax:.1f} 倍：R_N 可能還沒到正常態（偏小 / 偏大），Ic·R_N 只能參考")
     else:
-        ax2.plot(S[o], Icp[o] / v.f_scale, "o-", ms=3, label="Ic+")
+        ax2.plot(*GL.join(S[o], Icp[o] / v.f_scale), "o-", ms=3, label="Ic+")
         if p["negative"]:
-            ax2.plot(S[o], -Icn[o] / v.f_scale, "s-", ms=3, label="|Ic−|")
+            ax2.plot(*GL.join(S[o], -Icn[o] / v.f_scale), "s-", ms=3, label="|Ic−|")
         if p["average"] and p["negative"]:
             avg = np.nanmean(np.vstack([Icp, -Icn]), axis=0)
-            ax2.plot(S[o], avg[o] / v.f_scale, "-", color="0.3", lw=2, label="平均")
+            ax2.plot(*GL.join(S[o], avg[o] / v.f_scale), "-", color="0.3", lw=2, label="平均")
         ax2.set_ylabel(f"Ic ({unit})" if unit else "Ic")
     ax2.set_xlabel(v.s_label)
     actions = []

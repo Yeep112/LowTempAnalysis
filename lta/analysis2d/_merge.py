@@ -68,7 +68,7 @@ def join(a, b):
     for name in ("v", "d", "raw_v", "raw_d", "mid", "err", "fill", "more_v", "more_d", "sure_v", "sure_d"):
         if name in a and name in b:
             out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
-    for name in ("two", "swap", "other_v", "other_d"):                       # 兩種 Ic（v2.205.0）
+    for name in ("two", "swap", "other_v", "other_d", "beyond", "dead"):      # 兩種 Ic（v2.205.0）；沒掃到 Ic、沒有超導的磁場（v2.216.0）
         if name in a and name in b:
             out[name] = np.concatenate([np.asarray(q[name])[k] for q, k in src])[o]
     if "far" in a or "far" in b:                                             # 平均過的：點一下要刪哪一張的哪一點，接起來之後還是對的（v2.196.0）

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from ..core.quiet import swallowed as _swallowed
-from ..core.textfit import clamp_lines, has_wide, wrap_lines
+from ..core.textfit import clamp_lines, even_lines, has_wide, wrap_lines
 
 _ORIG = {}
 ON = {"on": False}
@@ -49,9 +49,9 @@ def measurer(font):
     return m
 
 
-def fold(text, font, width):
-    """一段字照寬度分好行（還是一整段，中間是 \\n）。"""
-    return "\n".join(wrap_lines(text, width - SPARE, measurer(font)))
+def fold(text, font, width, even=False):
+    """一段字照寬度分好行（還是一整段，中間是 \\n）。even：每一行差不多長（粗的標題、滑鼠提示）。"""
+    return "\n".join((even_lines if even else wrap_lines)(text, width - SPARE, measurer(font)))
 
 
 def clamp(text, font, width, lines):
@@ -96,7 +96,7 @@ def _label(w, res):
     text = raw
     if width >= 24 and has_wide(raw):
         font = getattr(w, "_lta_wf", "") or _style_font(w) or "TkDefaultFont"
-        text = fold(raw, font, width)
+        text = fold(raw, font, width, even="bold" in str(font))
         if text != raw:
             w._lta_wrap = (raw, text)
     if "-text" in opt:

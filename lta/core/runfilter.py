@@ -1,6 +1,7 @@
 """資料清單搜尋框的條件：名稱裡的 key=value（例如 BG=20、BG=-20..20、TG_10=-3V）與溫度 T=1.6、T=1..2。
 
     value_condition("BG=-20..20") → 條件物件；不是 key=value 的寫法（或值看不懂）→ None（照舊當成文字搜尋）
+    value_condition("T=0.35|0.8|1.6") → 其中一個就算（v2.216.0，清單上面「只看」那一列點好幾個時）
     cond.match(exp_name, T_K) → True / False
 """
 import re
@@ -41,6 +42,8 @@ class ValueCondition:
     def match(self, exp_name, T_K=None):
         if self.key.lower() == "t":
             if T_K is not None:
+                if self.exact and float(f"{self.lo:.3g}") == self.lo:      # 三位以內的（T=2.4）：溫度計自己會抖，2.401 K 也是同一個溫度（v2.216.0，和圖例 _t3 一樣）
+                    return float(f"{float(T_K):.3g}") == self.lo or self._ok(float(T_K))
                 return self._ok(float(T_K))
             return any(self._ok(v) for v in self.values(exp_name))
         ax = _FIELD_KEY.fullmatch(self.key)
@@ -54,10 +57,25 @@ class ValueCondition:
         return any(self._ok(v) for v in self.values(exp_name))
 
 
+class OneOf(ValueCondition):
+    """「T=0.35|0.8」：其中一個符合就算（v2.216.0）。"""
+
+    def __init__(self, key, parts):
+        super().__init__(key, parts[0].lo, parts[-1].hi, False, parts[0].unit)
+        self.parts = parts
+
+    def match(self, exp_name, T_K=None):
+        return any(p.match(exp_name, T_K) for p in self.parts)
+
+
 def value_condition(token):
     """搜尋框的一個詞 → ValueCondition；不是條件 → None。
-    BG=20（等於）、BG=-20..20 / BG=-20~20（範圍，含兩端）、BG=..0、BG=5..（單邊）、可以加單位 BG=500mV、T=40mK。"""
-    t = str(token or "").strip().replace("−", "-").replace("～", "~")
+    BG=20（等於）、BG=-20..20 / BG=-20~20（範圍，含兩端）、BG=..0、BG=5..（單邊）、可以加單位 BG=500mV、T=40mK；T=0.35|0.8 = 其中一個就算。"""
+    t = str(token or "").strip().replace("−", "-").replace("～", "~").replace("｜", "|")
+    if "|" in t and "=" in t:
+        key, _, rest = t.partition("=")
+        parts = [value_condition(f"{key}={v}") for v in rest.split("|") if v.strip()]
+        return OneOf(parts[0].key, parts) if parts and all(p is not None for p in parts) else None
     m = _TOKEN.match(t)
     if not m:
         return None
@@ -86,6 +104,8 @@ def token_problem(token):
         return None
     key, _, val = t.partition("=")
     key, val = key.strip(), val.strip()
+    if "|" in val.replace("｜", "|"):                      # T=0.35|0.8o：說是哪一個看不懂
+        return next((p for v in val.replace("｜", "|").split("|") for p in [token_problem(f"{key}={v}")] if p), None)
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:_\d+)?", key):
         return f"「{token}」：= 左邊要是名稱裡的代號（例如 BG、TG、T）"
     k = key.split("_")[0]

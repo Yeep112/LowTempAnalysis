@@ -12,6 +12,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import fridgelog as FL
+from ..core import gapless as GL
 from ..core import izero as IZ
 from ..core import limits as LM
 from ..core import oneway as OW
@@ -221,8 +222,9 @@ def mirror2d(fig, items, p):
     ax.set_xlabel(v.s_label)
     ax.legend(fontsize=7, loc="lower right")
 
-    lp, = ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])
-    see_both(lp, ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])[0])
+    far = {s_: LM.past(it_, p, s_, bs * v.s_scale + v.origin) for it_, s_ in ((ip, 1), (in_, -1))}
+    lp, = ax2.plot(*GL.join(bs, Icp / cs, stop=far[1]), "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])      # 少幾個磁場：線接到下一點（v2.216.0）
+    see_both(lp, ax2.plot(*GL.join(bs, Icn / cs, stop=far[-1]), "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])[0])
     for it_, s_ in ((ip, 1), (in_, -1)):                                    # 電流沒掃到 Ic 的磁場（v2.206.0）
         LM.arrows(ax2, it_, p, v.s_scale, cs, {s_: "C0" if s_ > 0 else "C1"}, origin=v.origin, label=s_ > 0)
     extra = {}
@@ -267,7 +269,7 @@ def mirror2d(fig, items, p):
     ax2.set_ylabel(f"Ic ({cu})")
     ax2.legend(fontsize=7)
     ax2.tick_params(labelbottom=False)
-    ax3.plot(bs, eta, "o-", ms=3, lw=1.1, color="C3")
+    ax3.plot(*GL.join(bs, eta, stop=far[1] | far[-1]), "o-", ms=3, lw=1.1, color="C3")
     ax3.axhline(0, color="0.6", lw=0.8, gid="nohover")
     ax3.set_ylabel("η (%)")
     ax3.set_xlabel(v.s_label)

@@ -38,7 +38,7 @@ def facts(app):
     return out
 
 
-ONCE = ("Ic is taken", "Ic 取", "A current offset", "The current offset", "已扣掉電流零點", "每一對各扣", "淡色的那幾段", "Pale segments")      # 整張圖說只寫一次的（(a)、(b) 都一樣時）
+ONCE = ("Ic is taken", "Ic 取", "A current offset", "The current offset", "已扣掉電流零點", "每一對各扣", "淡色的那幾段", "Pale segments", "空心的點是", "Open symbols")      # 整張圖說只寫一次的（(a)、(b) 都一樣時）
 
 
 def how_read(text):
@@ -164,6 +164,8 @@ def panel(kid, n, spec, lang):
         out.append(("每一對各扣了自己的電流零點：〔多少〕" if zh else "The current offset of each pair has been subtracted: 〔values〕") if v == "?" else f"已扣掉電流零點 {v}" if zh else f"A current offset of {v} has been subtracted")
     if any(getattr(ln, "_lta_pale", False) and ln.get_visible() for q in g["axes"] for ln in q.lines):
         out.append("淡色的那幾段只有一邊的電流先跳一小步" if zh else "Pale segments: only one current polarity shows the small first step")
+    if any(getattr(ln, "_lta_hollow", False) and ln.get_visible() for q in g["axes"] for ln in q.lines):
+        out.append("空心的點是主要跳上去之前先跳的那一小步" if zh else "Open symbols: the small first step before the main jump")
     if any(type(c).__name__ == "ErrorbarContainer" for q in g["axes"] for c in q.containers):
         out.append("誤差棒：〔代表什麼〕" if zh else "Error bars: 〔what they represent〕")
     if spec["refs"]:
