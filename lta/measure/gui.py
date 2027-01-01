@@ -442,6 +442,8 @@ class Console:
         ph = (st.get("job") or {}).get("phase") or {}
         if not ph.get("why"):
             return ""
+        if ph.get("note"):                                # v2.222.0：方波寫現在是哪一段
+            return ph["why"]
         if not ph.get("name"):
             return f"{ph['why']}：關輸出"
         unit = ((st.get("outputs") or {}).get(ph["name"]) or {}).get("unit", "")
@@ -1176,9 +1178,11 @@ class Console:
 
     def open_in_analysis(self, db, run_id):
         """量完的 run 在分析頁打開：在 LowTempAnalysis 裡就直接切過去；單獨開的控制台另外開一個分析視窗。"""
+        runs = [int(r) for r in (run_id if isinstance(run_id, (list, tuple)) else [run_id])]
         if self.on_open:
-            self.on_open(db, run_id)
+            self.on_open(db, runs if len(runs) > 1 else runs[0])
             return True
+        run_id = runs[-1]                                # 命令列一次只開一筆
         import subprocess
         import sys
         from . import ROOT

@@ -312,9 +312,10 @@ class MeasureMixin:
     def measure_open_run(self, db, run_id):
         """量完的 run → 分析頁打開那個資料庫、選那一筆（同命令列 --db --run）。"""
         self.show_analysis_view()
-        self._open_req = {"runs": [int(run_id)]}
+        runs = [int(r) for r in (run_id if isinstance(run_id, (list, tuple)) else [run_id])]
+        self._open_req = {"runs": runs}
         self.open_db(db)
-        self.status(f"📈 打開剛量完的 run {run_id}", "info")
+        self.status("📈 打開剛量完的 run " + ", ".join(map(str, runs)), "info")
         try:
             self.root.lift()
         except tk.TclError:

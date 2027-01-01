@@ -13,12 +13,14 @@ import numpy as np
 
 from ..core import oneway as OW
 from ..core import pipeline as PL
+from ..core import wave as WV
 from ..core.leftout import said
 from ..core.registry import P, Result, analysis, sharp
 from ..analysis2d import _izero as I0
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
+RED, BLUE = "#c0392b", "#2b7bba"                                             # 標方波的時候：正的一種顏色、負的一種顏色
 LEGS = ["自動（兩邊都有往外掃的就只比往外）", "往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）", "全部"]
 FLIP = ["自動", "X、Y 都變號（V 對 I）", "只有 X 變號（dV/dI、電阻）"]
 
@@ -145,6 +147,43 @@ def _offer_map(app, text):
 on_map.offer = _offer_map
 
 
+def show_wave(app, ids=None):
+    """「標出方波的電流範圍」：ids = 先只選這幾筆（好幾個磁場一起選的時候）。"""
+    if ids:
+        app.select_run_ids(sorted(ids))
+    app.set_params({"mirror_wave": True}, "正負對折：黃色 = 方波可以用的電流，虛線 = 正中間（再按「加畫」那一顆就關掉）")
+
+
+def remembered(pr, kinks, name_of, fmt):
+    """同一個條件重複量的：Ic 會不會跟著「前一次掃哪一邊」變（core/wave.memory）→ ({條件: 同樣條件的跳動}, 幾行字)。一筆裡正負都有的不看（沒有前一次）。"""
+    by, sds, out = {}, {}, []
+    for t in {id(t): t for ab in pr for t in ab if ab[0]["run"] != ab[1]["run"]}.values():
+        by.setdefault(t["cond"], []).append((t["run"], t["side"], kinks.get(id(t)), t))
+    for cond, got in by.items():
+        step = max(float(np.median(np.diff(np.unique(t["x"])))) for *_q, t in got)
+        mem, sds[cond] = WV.memory([q[:3] for q in got], step)
+        if not mem:
+            sds[cond] = None
+        for s, (a, b) in mem.items():
+            out.append(f"⚠ {name_of[0 if s > 0 else 1]} 會記得前一次掃的方向：{got[0][3]['named']}，前一次同方向 {fmt(a)}、反方向 {fmt(b)}。多半是卡住的磁通：每個磁場先掃過更上面那一跳洗掉再量；"
+                       "分開掃正、負的 2D，正負差有一部分可能是這樣來的")
+    return sds, out
+
+
+def waves_of(pr, kinks, order, sds=None):
+    """每一個條件（溫度、磁場、閘極）→ [(條件, 那幾對, core/wave.window 的結果)…]。"""
+    by = {}
+    for q, r in pr:
+        by.setdefault(q["cond"], []).append((q, r))
+    out = []
+    for cond, two in by.items():
+        runs = [[(t[k]["x"], t[k]["y"], kinks.get(id(t[k]))) for t in {(t[k]["run"]): t for t in two}.values()] for k in (0, 1)]
+        w = WV.window(runs[0], runs[1], order, (sds or {}).get(cond))
+        if w:
+            out.append((cond, two, w))
+    return out
+
+
 def _start(q):
     """I ≈ 0 的 Y（最裡面幾點的中位數）；沒有量到 0 附近 → None。"""
     n = max(3, int(0.01 * len(q["x"])))
@@ -161,11 +200,13 @@ def _start(q):
     P("mirror_diff", "下面加畫兩條的差", False, aux=True, shared=True, tip="同一個 |I|：（I > 0）−（I < 0 翻過來）"),
     P("mirror_b", "下面加畫 Ic⁺、|Ic⁻| 對磁場", False, aux=True, shared=True, active=lambda p: p.get("kink", True), needs="「標出剛開始跳起來的那一點」要開著",
       tip="停在三個以上的磁場各量正、負：磁場是描述裡寫的那個（By_-0.5mT）。可以和磁場掃描的 2D「描出隨磁場變的 Ic」對照"),
+    P("mirror_wave", "加畫：方波可以用的電流範圍", False, aux=True, shared=True, active=lambda p: p.get("kink", True), needs="「標出剛開始跳起來的那一點」要開著",
+      tip="要做 ±I 輪流切換（方波、整流）的時候用。黃色 = 一邊有電阻、另一邊還是 0 的電流，虛線 = 正中間。同一個磁場的正、負 IV 一起選（各重複 3 次以上最好），正的一種顏色、負的一種顏色"),
 ], help="把 I < 0 那一半繞原點翻過來，和 I > 0 那一半疊在一起（不同顏色），直接看兩邊差多少。"
         "同一筆的兩半，或兩筆（0 → + 和 0 → −）都可以。")
 def mirror(fig, items, p):
     from ..core.kink import first_kink, y_at
-    from ..core.runfilter import condition, field_settings, field_text, tell_apart, varies, voltage_settings
+    from ..core.runfilter import condition, field_settings, field_text, run_span, tell_apart, varies, voltage_settings
     from ..core import ivkind as IK
     seen = [IK.verdict(it) for it in items]
     flat = p.get("kink", True) and seen and all(v and v["sc"] == "no" for v in seen)      # 沒有超導轉變的：對折照畫，不標轉折點、不給 Ic（v2.175.0）
@@ -217,11 +258,13 @@ def mirror(fig, items, p):
     gs = fig.add_gridspec(1 + bool(p.get("mirror_diff")) + vs, 1, height_ratios=[2.2] + [1] * bool(p.get("mirror_diff")) + [1.3] * vs)
     ax = fig.add_subplot(gs[0])
     axd = fig.add_subplot(gs[1], sharex=ax) if p.get("mirror_diff") else None
-    two = len(use) == 2                                       # 兩條：一定兩種顏色；好幾對：同一對同一色，翻過來的用虛線
+    lone = len({q["cond"] for q, _r in pr}) == 1 and amp_                     # 只有一個磁場：可以標方波的電流
+    wave = bool(p.get("mirror_wave")) and p.get("kink", True) and lone
+    two = len(use) == 2 and not wave                          # 兩條：一定兩種顏色；好幾對：同一對同一色，翻過來的用虛線
     vary = varies([it.info for it in items])
     say = tell_apart([q["it"].info for q, _r in pr]) if len(pr) > 1 and all(hasattr(q["it"].info, "exp_name") for q, _r in pr) else {}
-    mate = {id(r): q for q, r in pr} if not two else {}        # 好幾個磁場：正、負兩筆同一個顏色，圖例一對一行，寫是哪個磁場（v2.172.0，使用者 2026-12-27）
-    paired = {id(q): r for q, r in pr} if not two else {}
+    mate = {id(r): q for q, r in pr} if not two and not wave else {}        # 好幾個磁場：正、負兩筆同一個顏色，圖例一對一行，寫是哪個磁場（v2.172.0，使用者 2026-12-27）
+    paired = {id(q): r for q, r in pr} if not two and not wave else {}
     named = lambda q: condition(q["it"].info, vary)      # noqa: E731
 
     def both(q, r):
@@ -232,6 +275,11 @@ def mirror(fig, items, p):
     if paired:                                                 # 圖例最上面兩行：實線 = I > 0、虛線 = I < 0 翻過來（v2.173.0，使用者 2026-12-27「確實需要標記」；以前只有一行小字）
         for s, dash in ((1, "-"), (-1, "--")):
             ax.plot([], [], dash, color="0.35", lw=1.6, label=sign[s], gid="nohover")
+
+    if wave:                                                   # 重複量的：正的同一種顏色、負的同一種，每次差多少一眼看到（v2.221.0）
+        sign = {s: f"{t}（{run_span(q['run'] for q in use if q['side'] == s)}）" for s, t in sign.items()}
+        for s, col in ((1, RED), (-1, BLUE)):
+            ax.plot([], [], "-", color=col, lw=1.6, label=sign[s], gid="nohover")
 
     def line_name(q):
         """一條一行的圖例：「I > 0　By −0.5 mT (12)」。自己改過名字的（點兩下圖例）照自己的。"""
@@ -244,12 +292,14 @@ def mirror(fig, items, p):
         col = mate[id(q)]["it"].color if id(q) in mate else q["it"].color
         if two and q["side"] < 0 and len(runs) == 1:
             col = contrast_color(col)
+        if wave:
+            col = RED if q["side"] > 0 else BLUE
         q["color"] = col
         neg = q["side"] < 0
-        ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
-                      label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else line_name(q))
+        ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two and not wave else "-", color=col, lw=1.1 if wave else 1.4,
+                      label="_nolegend_" if id(q) in mate or wave else both(q, paired[id(q)]) if id(q) in paired else line_name(q))
         q["line"] = ln
-        ln.lta_groups = (sign[q["side"]],) if paired else ()   # 點圖例的「I > 0」：所有 I > 0 的一起藏
+        ln.lta_groups = (sign[q["side"]],) if paired or wave else ()   # 點圖例的「I > 0」：所有 I > 0 的一起藏
     if two:
         from ..analysis2d._common import see_both
         see_both(*(next((q["line"] for q in use if q["side"] == s), None) for s in (1, -1)))
@@ -261,7 +311,16 @@ def mirror(fig, items, p):
             if got:
                 kinks[id(q)] = at = float(got["x"]) + q["side"] * off(q["run"])
                 mk, = ax.plot([at / sx], [y_at(q["x"], q["y"], at) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
-                mk.lta_groups = (sign[q["side"]],) if paired else ()
+                mk.lta_groups = (sign[q["side"]],) if paired or wave else ()
+    cur = lambda v: f"{v / sx:.4g} {unit}".strip()      # noqa: E731
+    P_, N_ = ("Ic⁺", "|Ic⁻|") if curves[0].x.unit == "A" else ("+ 邊", "− 邊")
+    sds, kept = remembered(pr, kinks, (P_, N_), cur) if kinks and use[0]["out"] else ({}, [])
+    waves = waves_of(pr, kinks, order, sds) if kinks and amp_ and odd == (order == 0) and same and use[0]["out"] else []      # 要都是往外掃的（切換電流）
+    best = max((t for t in waves if t[2]["I"] is not None), key=lambda t: (t[2]["hi"] - t[2]["lo"]) / t[2]["hi"], default=None)
+    if wave and best:
+        w = best[2]
+        ax.axvspan(w["lo"] / sx, w["hi"] / sx, color=WV.YELLOW, alpha=0.25, lw=0, zorder=0, gid="nohover", label=f"方波可以用：{w['lo'] / sx:.4g}–{cur(w['hi'])}")
+        ax.axvline(w["I"] / sx, color=WV.EDGE, lw=0.9, ls="--", gid="nohover", label=f"正中間：{cur(w['I'])}")
     ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
     ax.set_ylabel(yl)
     ax.legend(fontsize=8)
@@ -270,7 +329,6 @@ def mirror(fig, items, p):
              + "；" + ("兩邊都是往外掃（0 → 最大）" if same and use[0]["out"] else "兩邊都是往回掃（最大 → 0）" if same else
                       "一邊往外掃（切換）、一邊往回掃（退回超導）")]
     cards, table, actions = [], [], []
-    P_, N_ = ("Ic⁺", "|Ic⁻|") if curves[0].x.unit == "A" else ("+ 邊", "− 邊")
     fmt = lambda v: f"{v / sx:.4g} {unit}".strip()      # noqa: E731
     rows_ = []
     for q, r in pr:
@@ -307,14 +365,32 @@ def mirror(fig, items, p):
             axd.plot(g / sx, (np.interp(g, q["x"], q["y"]) - np.interp(g, r["x"], r["y"])) / sy, color=q["color"], lw=1.1, label=who)
     if rows_:
         from ..analysis2d.ic_trace import text_table
-        lines += ["  " + t for t in text_table([["條件", "run", f"{P_}（{unit}）" if unit else P_, f"{N_}（{unit}）" if unit else N_, "差", "η"]] + rows_)]
-        cards = [(f"{len(rows_)} 組", "、".join(dict.fromkeys(q[0] for q in rows_)) if len(rows_) <= 3 else f"{rows_[0][0]} ~ {rows_[-1][0]}")]
+        if lone:                                               # 都是同一個條件：那一欄每一列一樣，不寫（條件在「重複 N 次」那一行）
+            rows_ = [[""] + q[1:] for q in rows_]
+        lines += ["  " + t for t in text_table([["" if lone else "條件", "run", f"{P_}（{unit}）" if unit else P_, f"{N_}（{unit}）" if unit else N_, "差", "η"]] + rows_)]
+        cards = [] if lone else [(f"{len(rows_)} 組", "、".join(dict.fromkeys(q[0] for q in rows_)) if len(rows_) <= 3 else f"{rows_[0][0]} ~ {rows_[-1][0]}")]
         big = max(table, key=lambda t: abs(t[5]))
-        cards += [("η 最大", f"{big[5] * 100:+.1f} %（{rows_[table.index(big)][0]}）")]
+        cards += [("η 最大", f"{big[5] * 100:+.1f} %" + ("" if lone else f"（{rows_[table.index(big)][0]}）"))]
     if blunt and kinks:
         lines.append(blunt)
     again, rep = repeats(pr, kinks, (P_, N_), fmt, sx, unit) if len(pr) > 1 else ([], [])
-    lines += again
+    lines += again + kept
+    if lone and len(rep) == 1:                                 # 同一個條件重複量：結果卡寫平均（以前是「4 組　1.9 K ~ 1.9 K」，看不出是多少；v2.221.0）
+        _n, n_, a, sa, b, sb = rep[0]
+        cards = [(f"{P_}（{n_} 次平均）", f"{fmt(a)} ± {sa / sx:.2g}"), (f"{N_}（{n_} 次平均）", f"{fmt(b)} ± {sb / sx:.2g}"), ("差", f"{(a - b) / sx:+.3g} {unit}"), ("η", f"{100 * (a - b) / (a + b):+.1f} %")]
+    show = best or (waves[0] if waves and wave else None)
+    if show and (wave or show[2]["n"] >= 2 and not show[2]["tight"]):          # 沒有勾的：重複量過、真的差很多才提一行
+        lines += WV.words(show[2], cur, "" if len(waves) == 1 else f"最適合的是 {show[1][0][0]['named']}")
+    if best:
+        cond, sel, w = best
+        here = [b for _ax, b in cond[1][:1]]
+        ids = {t["run"] for ab in sel for t in ab}
+        text = WV.code(run_span(ids), sel[0][0]["it"].T, here[0] if here else None, None, w["I"], w["lo"], w["hi"], WV.does(w["on"], w["V"]), w["hop"], w["first"])
+        if not wave and w["n"] >= 2:                          # 只有一對：不多一顆按鈕，「加畫」裡面一樣有
+            actions.append(("標出方波的電流範圍" if lone else "只看最適合方波的那一組", lambda app: show_wave(app, None if lone else ids)))
+        if wave or w["n"] >= 2:
+            actions.append(("複製方波的參數", lambda app: app.copy_text(text, WV.COPIED)))
+        cards += [("方波的電流", cur(w["I"]))] if wave else []
     if table:
         lines.append(f"η =（{P_} − {N_}）÷（{P_} + {N_}）")
         if len(table) == 1:
@@ -350,6 +426,10 @@ def mirror(fig, items, p):
     ex = {"folded": (["run_id", "side", f"|{c0.x.name}| ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)}
     if table:
         ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta", "T (K)", "B in name (T)"], table)
+    if best:
+        w = best[2]
+        ex["square_wave"] = (["condition", "n", f"I ({c0.x.unit})", f"from ({c0.x.unit})", f"to ({c0.x.unit})", "resistive side", "V (V)"],
+                             [[best[1][0][0]["named"], w["n"], w["I"], w["lo"], w["hi"], "+" if w["on"] > 0 else "-", "" if not np.isfinite(w["V"]) else w["V"]]])
     if rep:
         ex["Ic_repeat"] = (["condition", "n", f"Ic+ mean ({c0.x.unit})", f"Ic+ std ({c0.x.unit})", f"|Ic-| mean ({c0.x.unit})", f"|Ic-| std ({c0.x.unit})"], rep)
     if rep and max(r[1] for r in rep) >= 3:                                 # 重複量了三對以上：有一頁專門看（v2.182.0）
@@ -363,5 +443,5 @@ def mirror(fig, items, p):
     step_ = float(np.median(np.diff(np.unique(use[0]["x"]))))               # 退回的真的比較小才提醒（v2.207.0）
     slow = next((h for q, r in pr if kinks.get(id(q)) and kinks.get(id(r)) for h in [OW.of_two(q, r, lambda w: [kinks[id(w)]], step_)] if h), None) if curves[0].x.unit == "A" and not same else None
     lines = OW.said([slow], [q["run"] for ab in pr for q in ab if not q["out"]], "正負差多少") + lines if slow else lines
-    return Result(text="\n".join(said(few) + lines), cards=cards, doubt={c[0]: OW.MIXED for c in cards if c[0] in ("差", "差最多", "η", "η 最大")} if slow else {}, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
+    return Result(text="\n".join(said(few) + lines), cards=cards, doubt={c[0]: OW.MIXED for c in cards if c[0] in ("差", "差最多", "η", "η 最大")} if slow else {}, actions=actions, export=ex, hide_aux=(() if len(at_B) >= 3 else ("mirror_b",)) + (() if lone else ("mirror_wave",)),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

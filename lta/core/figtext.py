@@ -47,6 +47,7 @@ WORDS = {
     "細線：平均之前的每一張": "thin: each scan before averaging", "空心：用原始的 V 補的": "open: filled in from raw V", "空心：跳開的點，沒有算進去": "open: outliers, not used",
     "淡的點：反對稱化之前": "faint: before antisymmetrising", "（空心 = 不可信）": " (open: not reliable)",
     "淡色：只有一邊先跳一小步": "pale: small first step on one side only", "空心：先跳的那一小步": "open: small first step",
+    "方波可以用": "usable for square wave", "正中間": "middle",
     "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE
     "ΔI = I⁺ − I⁻：超導範圍多寬": "ΔI = I⁺ − I⁻: width of the superconducting range", "I⁺ + I⁻：正負不對稱多少（灰色裡面 = 和 0 分不出來）": "I⁺ + I⁻: asymmetry (gray: not distinguishable from 0)", "η：灰色裡面 = 和 0 分不出來": "η (gray: not distinguishable from 0)",
@@ -76,7 +77,7 @@ WORDS = {
     # 處理
     "微分 平滑": "derivative, smoothing", "SG 平滑微分": "SG smoothed derivative", "微分平滑": "derivative smoothing", "二次微分": "2nd derivative", "三次微分": "3rd derivative", "再微分": "differentiated again", "微分": "derivative",
     "內插修補": "gaps interpolated", "去尖峰": "spikes removed", "去跳點": "spikes removed", "平滑": "smoothing", "從 0 開始": "starting from 0", "扣背景": "background subtracted", "扣電流零點": "current offset subtracted", "減平均": "mean subtracted", "減偏移": "offset subtracted",
-    "Ic 的隨機跳動對溫度": "random spread of Ic vs temperature", "：小於（半格電流）": ": below (half a current step)", "熱擾動的樣子（只調高度）": "thermal fluctuations (height adjusted only)", "第幾次讀數": "reading number", "，只放前面": " (first part only)", "第幾段": "segment number", "對磁場、溫度：一個溫度一列，灰色 = 沒有量": " vs field and temperature: one row per temperature, grey = not measured", "和理想差多少": "difference from ideal", "有電阻的那一邊": "resistive side", "超導的那一邊": "superconducting side",
+    "Ic 的隨機跳動對溫度": "random spread of Ic vs temperature", "：小於（半格電流）": ": below (half a current step)", "熱擾動的樣子（只調高度）": "thermal fluctuations (height adjusted only)", "第幾次讀數": "reading number", "時間 (s)": "time (s)", "，只放前面": " (first part only)", "第幾段": "segment number", "對磁場、溫度：一個溫度一列，灰色 = 沒有量": " vs field and temperature: one row per temperature, grey = not measured", "和理想差多少": "difference from ideal", "有電阻的那一邊": "resistive side", "超導的那一邊": "superconducting side",
     "：和中位數差": ": from the median", "：剩下的電阻": ": residual resistance", "切錯的那幾段": "wrong segments",
     "對齊平台": "plateaus aligned", "正規化": "normalized", "取絕對值": "absolute value", "絕對值": "absolute value", "再處理：": "then: ", "移除": "removed", "手動修": "manually repaired", "手動平移": "manually shifted", "原始": "raw",
     "線性化": "linearized", "去上限": "clipped part removed", "參考": "reference", "平移 y": "shifted in y", "對稱化": "symmetrized", "裁切": "cropped", "平移": "shifted",

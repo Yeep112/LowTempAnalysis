@@ -2134,6 +2134,246 @@ def check_gui():
             "解鎖精靈、複製給 Claude、" + _resize_note)
 
 
+@check("方波小視窗：貼上參數、只存 notebook、排進去、改、量完一起打開（v2.222.0）")
+def check_square_gui():
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        return f"（跳過：沒有視窗環境 {e.__class__.__name__}）"
+    from . import engine as E
+    from . import gui as G
+    from . import square_ui as SU
+    assert SU.pasted("T_K      = 1.9\nB_mT     = -2.5      # 走磁場那一格寫 at(-2.5)；對照那一筆 at(1.9)\nI_b      = 301e-6      # 264 ~ 338") == {"amp": "301u", "fields": "-2.5, 1.9", "T": "1.9"}
+    assert SU.pasted("別的東西") == {}
+    eng, bk = _sim_engine()
+    eng.sleep = lambda s: time.sleep(min(s, 0.1) * 0.01)
+    bk.temp_tau = 1e-9
+    bk.go_to_temp(1.5)
+    srv = E.Server(eng)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    d, opened = TMP.mkdtemp("lta_squaregui_"), []
+
+    def until(cond, sec=60.0):
+        end = time.time() + sec
+        while not cond() and time.time() < end:
+            root.update()
+            time.sleep(0.02)
+        return cond()
+    try:
+        con = G.Console(root, info=E.running_info(), ask=lambda t_, m: True, start=lambda m: E.running_info(), on_open=lambda p, r: opened.append(r))
+        root.geometry("1366x768")
+        sp = next(v for v in vars(con).values() if type(v).__name__ == "SweepPanel" and v.dim == 1)
+        assert until(lambda: sp.outputs and sp.readings)
+        sp.frame.master.select(sp.frame)
+        sp.ent["folder"].delete(0, "end")
+        sp.ent["folder"].insert(0, d)
+        for scale in (1.5, 1.0):
+            root.tk.call("tk", "scaling", scale * 96 / 72)
+            dlg = sp.open_square()
+            until(lambda: False, 0.3)
+            X, Y, W, H = dlg.win.winfo_rootx(), dlg.win.winfo_rooty(), dlg.win.winfo_width(), dlg.win.winfo_height()
+            assert H <= root.winfo_screenheight() * 0.86
+            for k in (dlg.head, dlg.msg, dlg.box, dlg.btn, dlg.btn_nb, dlg.btn_paste, *dlg.ent.values()):
+                assert k.winfo_ismapped() and k.winfo_height() > 8 and k.winfo_rootx() >= X and k.winfo_rootx() + k.winfo_width() <= X + W + 1 \
+                    and k.winfo_rooty() + k.winfo_height() <= Y + H + 1, f"{scale}：{k} 被切掉"
+            if scale > 1:
+                dlg.win.destroy()
+
+        def put(dl, **kw):
+            for k, v in kw.items():
+                dl.ent[k].delete(0, "end")
+                dl.ent[k].insert(0, v)
+            dl.refresh()
+        put(dlg, **{k: "" for k in dlg.ent if k != "called"})
+        assert "先填" in dlg.msg.cget("text") and dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["disabled"])
+        put(dlg, fields="-2.5, 1.8", top="450u", label="I+_1, V+_2, V-_3, I-_4")      # 超過模擬的上限：不能排，notebook 可以存
+        assert dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["!disabled"]) and "不能排" in dlg.msg.cget("text") and dlg.apply() == 0, dlg.msg.cget("text")
+        got = dlg.save_notebook(os.path.join(d, "方波.ipynb"))
+        with open(got, encoding="utf-8") as f:
+            assert "450e-6" in f.read()
+        put(dlg, top="abc")
+        assert "不是數字" in dlg.msg.cget("text") and dlg.save_notebook(os.path.join(d, "x.ipynb")) is None
+        put(dlg, fields="1.8, 0.3", top="5u", step="0.1u", ivs="1", cycles="2")
+        assert dlg.btn.instate(["!disabled"]) and dlg.box.size() == 2 and dlg.apply() == 1 and not dlg.win.winfo_exists(), dlg.msg.cget("text")
+        q = eng.queue[-1]
+        sp.edit_queued(q["id"])
+        put(sp.square, cycles="3")
+        assert sp.square.ent["ivs"].get() == "1" and sp.square.ent["step"].get() == "0.1u" and sp.square.apply() == 1 and eng.queue[-1]["spec"]["cycles"] == 3 and len(eng.queue) == 1, eng.queue
+        con._call("queue_start")
+        assert until(lambda: eng.state == "idle" and eng.result and not eng.queue, 90), (eng.state, eng.error)
+        r = eng.result
+        assert r["waves"] == 1 and len(r["runs"]) == 1, (r, list(eng.log))
+        assert until(lambda: "2 個磁場量了 1 個" in sp.prog_lab.cget("text")), sp.prog_lab.cget("text")
+        assert sp.open_result() and opened == [r["runs"][0]] and bk.values["src.current"] == 0.0
+        con.close() if hasattr(con, "close") else None
+    finally:
+        srv.stop()
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+        TMP.remove(d)
+    return "參數貼得進來；超過上限不能排、notebook 照樣存；改得到、量完說量了幾個、打開的是方波那幾筆；150 % 沒有被切掉"
+
+
+@check("方波（±I 輪流切換）：自己找磁場、定電流、量方波；notebook（v2.222.0）")
+def check_square():
+    """已知答案（模擬的超導接面：正負差最多的磁場、兩邊的 Ic 用公式算得出來）：找到的磁場、電流、哪一邊有電阻、分析頁讀回來都對；
+    磁場沒到、兩邊一樣大、電流不夠大都不量；掃 IV 會把正負差抹掉的樣品照樣找得到；停止、儀器出錯電流都回 0。"""
+    import re
+    from . import engine as E
+    from . import square as SQ
+    from . import square_nb as NB
+    from . import sweep as SW
+    flat = lambda t: [round(1e3 * x, 6) for f in SQ.parse_fields(t) for x in (f if isinstance(f, tuple) else (f,))]      # noqa: E731
+    assert flat("-1.8, 1.6") == [-1.8, 1.6] and flat("−2.6 ~ −1.2，0.9～2.3") == [-2.6, -1.2, 0.9, 2.3] and isinstance(SQ.parse_fields("1~2")[0], tuple)
+    for bad in ("", "abc", "1~2~3"):
+        try:
+            SQ.parse_fields(bad)
+            raise AssertionError(bad)
+        except SW.SpecError:
+            pass
+    # 判斷：每一次都要成立；最長的一段；旁邊就反過來、比較窄的排後面
+    assert [SQ.kind_of(*x) for x in ((0, 0, 2), (2, 0, 2), (0, 2, 2), (2, 2, 2), (1, 0, 2), (2, 1, 2), (0, 1, 2))] == [0, 1, -1, 2, 2, 2, 2]
+    assert SQ.longest([(1, 0), (2, 1), (3, 2), (4, -1), (5, -1), (6, -1), (7, 2)]) == (-1, 4, 6) and SQ.longest([(1, 0), (2, 2)]) == (0, 0.0, 0.0) and SQ.longest([(1, 1)]) == (1, 1, 1)
+    rows = [(1, 0, 0, 0), (2, 1, 5, 9), (3, 1, 5, 8), (4, 1, 5, 8), (5, 1, 5, 8), (6, -1, 5, 12)]
+    assert [x[0] for x in SQ.ranked(rows)][:2] == [4, 3] and SQ.ranked(rows[:1]) == [] and len(SQ.ranked(rows)) == 5, SQ.ranked(rows)
+    d = TMP.mkdtemp("lta_square_")
+    try:
+        def setup():
+            eng, bk = _sim_engine()
+            bk.sample, bk.temp_tau = "junction", 1e-9
+            bk.go_to_temp(1.5)
+            return eng, bk
+        eng, bk = setup()
+        base = {"template": "square", "sweep": "I", "field": "By", "read": "V", "top": 5e-6, "fields": [(-2.5e-3, -0.5e-3), 1.8e-3], "from": -8e-3, "find_step": 0.25e-3,
+                "cycles": 3, "points": 4, "ivs": 2, "step": 1e-7, "label": "I+_1, V+_2, V-_3, I-_4", "folder": d}
+        plan = eng.plan_sweep(base)
+        assert plan["dim"] == 1 and plan["points"] > 500 and "找" in plan["name"] and plan["db"], plan
+        where, old = [], bk.set
+
+        def watch(param, v):
+            old(param, v)
+            if param == "magnet.by":
+                assert bk.values["src.current"] == 0.0, "走磁場的時候電流要是 0"
+                where.append(v)
+        bk.set = watch
+        eng.start_sweep(base, wait=True)
+        r = eng.result
+        assert eng.state == "idle" and r["waves"] == 2 and len(r["runs"]) == 2 and not r["aborted"] and bk.values["src.current"] == 0.0, (eng.error, r, list(eng.log))
+        assert sum(abs(v + 8e-3) < 1e-12 for v in where) == 3, "每次都先走到 −8 mT：找之前、找到之後、第二個磁場"
+        ic = lambda B, s: bk.critical(B, 1.5, s)      # noqa: E731
+        Bs = SQ.find_grid(-2.5e-3, -0.5e-3, 0.25e-3)
+        gap = {b: ic(b, -1) - ic(b, 1) for b in Bs}      # 沒有雜訊、沒有記憶：範圍的寬度 = 兩邊的差
+        found = float(re.search(r"✓ −([\d.]+) mT", next(t_ for t_ in eng.log if "✓ −" in t_)).group(1)) * -1e-3
+        assert gap[min(Bs, key=lambda b: abs(b - found))] > 0.9 * max(gap.values()), (found, gap)
+        from ..core.db import QDB
+        db = QDB(r["db"])
+        got = {i.run_id: i for i in db.runs()}
+        iv = [i for i in got.values() if "I_0_I" in i.exp_name]
+        assert len(iv) == 8 and all(i.T_K == 1.5 and "By_" in i.exp_name for i in iv), ("每個磁場正負各 2 次，溫度、磁場認得出來", [(i.exp_name, i.T_K) for i in iv])
+        assert min(i.run_id for i in iv) > r["runs"][0], "掃 IV 會改變狀態：方波量完才掃"
+        maps = [i for i in got.values() if i.exp_name.startswith("switch_map")]
+        assert len(maps) == 1 and set(db.load(maps[0].run_id).data) >= {"V_plus", "V_minus"}, maps
+        from ..core import evenout as EO
+        seen = db.load(maps[0].run_id).data
+        cut = EO.lines(seen["y_field"], seen["appl_current"])
+        assert cut is None and len(seen["y_field"]) % len(Bs) == 0 or len(cut) == len(Bs), ("分析頁看得出是一個磁場一條", cut)
+        for run, B in zip(r["runs"], (found, 1.8e-3)):
+            ds = db.load(run)
+            amp, v = ds.data["appl_current"], ds.data["meas_voltage"]
+            on = 1 if ic(B, 1) < ic(B, -1) else -1
+            lo, hi = sorted((ic(B, 1), ic(B, -1)))
+            use = float(max(amp))
+            assert len(amp) == 24 and lo < use < hi and abs(use - 0.5 * (lo + hi)) < 0.15 * (hi - lo), (run, lo, hi, use)
+            assert all((abs(x) > 1e-6) == ((i > 0) == (on > 0)) for i, x in zip(amp, v)), (run, on)
+        # 不量的情形：兩邊一樣大（中心）、電流不夠大、磁場沒到
+        eng, bk = setup()
+        eng.start_sweep(dict(base, fields=[0.3e-3], **{"from": None}), wait=True)
+        assert eng.result["waves"] == 0 and "沒有「只有一邊有電阻」" in " ".join(eng.log) and bk.values["src.current"] == 0.0 and eng.state == "idle", list(eng.log)
+        eng, bk = setup()
+        eng.start_sweep(dict(base, fields=[1.8e-3], top=1e-6, step=None), wait=True)
+        assert eng.result["waves"] == 0 and "電流最大不夠" in " ".join(eng.log), list(eng.log)
+        eng, bk = setup()
+        eng.start_sweep(dict(base, fields=[1.8e-3], start=4.8e-6, top=5e-6, step=5e-8), wait=True)
+        assert eng.result["waves"] == 0 and "改小" in " ".join(eng.log), list(eng.log)
+        eng, bk = setup()
+        put, seen = bk.set, []
+        bk.set = lambda p, v: seen.append(v) if p == "src.current" and v else None if p == "magnet.by" else put(p, v)      # 磁鐵不動
+        eng.start_sweep(dict(base, fields=[1.8e-3], **{"from": None}), wait=True)
+        assert eng.state == "error" and "磁場讀到" in eng.error and not seen, (eng.state, eng.error, seen[:3])
+        # 按停止：電流回 0、已經量的有存；上限
+        eng, bk = setup()
+        n = [0]
+        tick = eng._wait
+        eng._wait = lambda s: (n.__setitem__(0, n[0] + 1), eng._abort.set() if n[0] == 300 else None, tick(s))[2]
+        eng.start_sweep(dict(base, fields=[1.8e-3], **{"from": None}), wait=True)
+        assert eng.result["aborted"] and eng.state == "idle" and bk.values["src.current"] == 0.0 and n[0] == 300, (eng.result, n)
+        # 卡住的磁通：換磁場就卡住；洗掉（掃到 8 μA）之後量到的才是公式的值
+        # 正負輪流掃過就把兩邊的差抹掉一半的樣品：洗掉之後方波只有一邊會跳，差還在，照樣找得到、每一段都切對
+        pure = setup()[1].critical
+        lo, hi = sorted((pure(1.8e-3, 1.5, 1), pure(1.8e-3, 1.5, -1)))
+        # 沒有二極體、只是先跳的那一邊讓另一邊的 Ic 變大的樣品（pull）：先切 +I 就 +I 有電阻、先切 −I 就 −I 有電阻 → 不能量、要說出來
+        for wash, trap0, fade, pull in ((8e-6, 6e-7, 1.0, 0.0), (None, 6e-7, 1.0, 0.0), (8e-6, 0.0, 0.5, 0.0), (8e-6, 0.0, 1.0, 5e-7)):
+            eng, bk = setup()
+            st = {"trap": 0.0, "left": 1.0, "last": 0}
+            real, put = bk.critical, bk.set
+
+            def critical(B, T, s=1, st=st, real=real, pull=pull):
+                a, b_ = real(B, T, 1), real(B, T, -1)
+                if pull:
+                    return 0.5 * (a + b_) + (pull if st["last"] and st["last"] != s else 0.0)
+                return 0.5 * (a + b_) + s * 0.5 * (a - b_) * st["left"] + (st["trap"] if s > 0 else 0.0)
+
+            def put_(p_, v, st=st, put=put, trap0=trap0, fade=fade, crit=critical, bk=bk, pull=pull):
+                if p_ == "magnet.by":
+                    st["trap"] = trap0
+                if p_ == "src.current" and v:
+                    s = 1 if v > 0 else -1
+                    if abs(v) > 7.5e-6:
+                        st.update(trap=0.0, left=1.0, last=0)
+                    elif abs(v) > crit(bk.values["magnet.by"], 1.5, s) and s != st["last"]:
+                        st["left"] *= fade if st["last"] else 1.0
+                        st["last"] = s if not pull or not st["last"] else st["last"]
+                put(p_, v)
+            bk.critical, bk.set = critical, put_
+            eng.start_sweep(dict(base, fields=[1.8e-3], wash=wash, ivs=0, **{"from": None}), wait=True)
+            used = max(QDB(eng.result["db"]).load(eng.result["runs"][-1]).data["appl_current"]) if eng.result["waves"] else 0.0
+            if pull:
+                assert not eng.result["waves"] and "不是二極體" in " ".join(eng.log), list(eng.log)[-4:]
+                continue
+            assert (abs(used - 0.5 * (lo + hi)) < 0.15 * (hi - lo)) == (wash is not None), (wash, fade, used, lo, hi, list(eng.log)[-4:])
+        for bad, why in (({"wash": 3e-6}, "要比「電流最大」大"), ({"wash": 2e-5}, "超過上限"), ({"top": 2e-5}, "超過上限"), ({"fields": [0.5]}, "超過上限"), ({"from": -0.5}, "超過上限"), ({"amp": 6e-6}, "比「電流最大」小"), ({"fields": []}, "哪些磁場"), ({"ivs": -1}, "不合理"), ({"start": 6e-6}, "要比「電流最大」小"), ({"step": 2e-6}, "一格也不能太大")):
+            try:
+                eng.plan_sweep(dict(base, **bad))
+                raise AssertionError(f"{bad} 要擋下來")
+            except (SW.SpecError, E.S.LimitError) as e:
+                assert why in str(e), (bad, str(e))
+        # notebook：每一格讀得懂、數字照填的、不寫死別的名稱
+        sp = SQ.check({"outputs": {"I": {"kind": "current", "max_abs": 1}, "By": {"kind": "field", "max_abs": 1}}, "readings": {"V": {"unit": "V"}}},
+                      dict(base, top=4.5e-4, amp=3e-4, start=2e-4, step=5e-6, folder=""))
+        text = NB.build(sp, "my_src, meas_voltage_K9, magnet_z.field", 1.9)
+        cells = json.loads(text)["cells"]
+        code = ["".join(c["source"]) for c in cells if c["cell_type"] == "code"]
+        for c in code:
+            ast.parse(c)
+        vals = {m.group(1): m.group(2) for m in re.finditer(r"(?m)^(\w+)\s*= ([^#\n]+?)\s*(?:#|$)", code[0])}
+        assert len(code) == 9 and vals["I_MAX"] == "450e-6" and vals["I_b"] == "300e-6" and vals["T_K"] == "1.9" and vals["B_FROM"] == "-8" and float(vals["B_TOP"]) > 8, vals
+        assert vals["I_WASH"] == "None" and vals["FINE_FROM"] == "200e-6" and vals["STEP"] == "5e-6" and "find(-2.5, -0.5, 0.25)" in code[2] and "\nat(1.8)" in code[5] and code[4].endswith("\niv_loop()") and code[-1].endswith("\npaper(None)") and "my_src, meas_voltage_K9, _find_field()" in code[1] and "magnet_z.field()" in code[1] and "Bz_" in code[1]
+        assert all(c.startswith(f"# ━━━━━ {NB.VERSION} ━━━━━ ") for c in code) and f'CODE = "{NB.VERSION}"' in code[1] and all(f'get("CODE") != "{NB.VERSION}"' in c for c in code[2:]), "每一格都寫第幾版，複製到舊的會停"
+        assert not re.search(r"@[A-Z]+@", text) and "magnet_y" not in text
+        for bad in ("a, b", "a b, c, d", "a, b, c()"):
+            try:
+                NB.names(bad)
+                raise AssertionError(bad)
+            except ValueError:
+                pass
+    finally:
+        TMP.remove(d)
+    return f"找到 {1e3 * found:.2f} mT（差最多的九成以上），兩個磁場的電流都在正中間、有電阻的那一邊對；兩邊一樣大、電流不夠、磁鐵不動都不量；掃 IV 會抹掉正負差的樣品也找得到，只有先後順序、沒有二極體的不量；停止、出錯電流回 0；notebook 讀得懂"
+
+
 @check("v2.169.0：每個溫度量正、負兩張——到了溫度才量、到不了就停、量完分析頁配得起來（模擬接面的已知答案）")
 def check_pairs():
     import datetime as _dt

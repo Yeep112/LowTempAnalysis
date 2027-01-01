@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import numpy as np
+from matplotlib.ticker import MaxNLocator
 
 from ..analysis2d._common import to_float
 from ..core import measurement as M
@@ -18,7 +19,10 @@ from .lockin3 import _col, amp_of
 
 NAME = "±I 輪流切換（整流、超導二極體開關）"
 DOWN = ["自動", "V ÷ I（直流）", "lock-in 的 dV/dI", "電壓 V"]
+LOOK = ["同一張（左邊電流、右邊電壓）", "上下兩張（電流、電阻）"]       # v2.222.0，使用者 2027-01-01 貼論文的圖「我希望畫成右下角這樣」「需要兩個 Y 軸」
+ALONG = ["自動", "時間", "第幾次讀數"]
 BLUE, PURPLE, RED = "#2b7bba", "#8e44ad", "#ef4444"
+TEAL, WARM = "#157a6e", "#d9412f"                             # 同一張：電流、電壓
 LEFT = 0.01                                                   # 小的那一邊超過大的百分之一，才說「不是 0」（lock-in 的雜訊、零點的小偏差不算）
 MANY = 40                                                     # 超過這麼多段：上面只放前面 SHOW 段，另外一張看每一段（v2.220.0；100 輪全部放進去是一排柵欄，什麼都看不出來）
 SHOW = 20
@@ -163,16 +167,71 @@ def _draw_each(ax, got, name, each):
     ax.legend(fontsize=7, loc="upper right", ncol=2)
 
 
+def when(g):
+    """每一次讀數是第幾秒 → (秒, True = 量的時候記的)；沒有記、也不知道量了多久 → (None, False)。
+    沒有記的用整筆量了多久平均分：每一段一樣長就不會差太多，文字會寫。"""
+    n = len(g["I"])
+    told = next((m for m in g["it"].info.measured if "elapsed" in str(m).lower() and g["it"].ds.units.get(m) == "s"), None)
+    if told:
+        t = _col(g["it"].ds, told)[1]
+        if len(t) == n and np.isfinite(t).all():
+            return np.asarray(t, float), True
+    if g["xu"] == "s":
+        return np.asarray(g["n"], float), True
+    long = getattr(g["it"].info, "duration_s", None)
+    return (np.arange(n) * float(long) / n, False) if long and np.isfinite(long) and long > 0 and n else (None, False)
+
+
+def _bars(ax, x, y, seg, color, z, label=""):
+    """論文那種畫法：量到的那一段粗、換方向的地方細（中間回到 0 的那一下沒有畫）。"""
+    for k, (a, b) in enumerate(seg):
+        half = 0.5 * (x[b - 1] - x[a]) / max(b - a - 1, 1)
+        ax.plot([x[a] - half, *x[a:b], x[b - 1] + half], [y[a], *y[a:b], y[b - 1]], color=color, lw=2.6, solid_capstyle="butt", zorder=z + 1, label="" if k else label)
+        if k:
+            last = seg[k - 1][1] - 1
+            mid = 0.5 * (x[last] + x[a])
+            ax.plot([mid, mid], [y[last], y[a]], color=color, lw=0.7, zorder=z, gid="nohover")
+
+
+def _draw_one(ax, g, x, is_, vs, units, word, room=1.35):
+    """電流（左軸）、電壓（右軸）同一張，兩邊的 0 對齊。"""
+    right = ax.twinx()
+    _bars(ax, x, g["I"] / is_, g["seg"], TEAL, 2, word)
+    _bars(right, x, g["V"] / vs, g["seg"], WARM, 3)
+    for a, y, room, name, col in ((ax, g["I"] / is_, room, f"I ({units[0]})", TEAL), (right, g["V"] / vs, 1.45 * room, f"V ({units[1]})", WARM)):      # 電壓畫小一點，兩條才不會疊在一起
+        top = float(np.nanmax(np.abs(y))) or 1.0
+        a.set_ylim(-room * top, room * top)
+        a.set_ylabel(name, color=col)
+        a.yaxis.set_major_locator(MaxNLocator(4, symmetric=True))
+    return right
+
+
+def _wrong(ax, g):
+    """切錯的那幾段：底色變紅。"""
+    x = g["at"]
+    half = 0.5 * float(np.median(np.diff(x))) if len(x) > 1 else 0.5
+    for (a, b), ok in zip(g["seg"], g["good"]):
+        if not ok:
+            ax.axvspan(x[a] - half, x[b - 1] + half, color=RED, alpha=0.18, lw=0, gid="nohover")
+
+
+def one_page(app, one=True):
+    """「電流、電壓畫在同一張」／「分成上下兩張」。"""
+    app.set_params({"sw_look": LOOK[0 if one else 1]}, "±I 輪流切換：" + ("電流（左軸）、電壓（右軸）畫在同一張" if one else "上面電流、下面電阻"))
+
+
 def side_word(on):
     return "I > 0" if on > 0 else "I < 0"
 
 
 @analysis("1D", NAME, group="超導 × 溫度", icon="⎍", order=106.7, multi=True, modes=("generic", "current_bias"), requires=_requires, params=[
-    P("sw_down", "下面那張畫什麼", DOWN[0], DOWN, tip="自動 = V ÷ I（直流電壓），沒有直流電壓才用 lock-in。論文常畫 dV/dI：要同時量 lock-in。超導還是正常態也照這裡選的判斷（選電壓 V 時照 V ÷ I）"),
+    P("sw_look", "怎麼畫", LOOK[0], LOOK, tip="同一張：左邊的軸是電流、右邊的軸是電壓，兩邊的 0 對齊（論文常見的那一種）。上下兩張：上面電流、下面電阻。沒有直流電壓的（只有 lock-in）照上下兩張畫"),
+    P("sw_x", "橫軸", ALONG[0], ALONG, tip="自動 = 同一張用時間、上下兩張用第幾次讀數。量的時候沒有記時間的，用整筆量了多久平均分，文字會寫"),
+    P("sw_down", "下面那張畫什麼（上下兩張）", DOWN[0], DOWN, tip="自動 = V ÷ I（直流電壓），沒有直流電壓才用 lock-in。論文常畫 dV/dI：要同時量 lock-in。超導還是正常態也照這裡選的判斷（選電壓 V 時照 V ÷ I）"),
     P("sw_n", "只看第幾次讀數到第幾次（空白 = 全部）", "", tip="例如 0-100：論文常只放前面一段和最後一段。成功率還是照全部算。超過 40 段的，空白 = 只放前面 20 段，最下面多一張看全部"),
     P("sw_bad", "標出切錯的那幾段", True, tip="該超導卻跳了、該跳卻沒跳的那幾段底色變紅"),
     P("sw_each", "切很多輪：最下面多一張看每一段", True, tip="切超過 40 段才有：最下面多一張，一段一個點。實心 = 有電阻的那一邊和中位數差幾 %，空心 = 超導的那一邊剩下多少電阻，紅色三角形 = 切錯的那幾段。放論文時不要就關掉"),
-], help="固定溫度、磁場，用一樣大的 +I、−I 輪流灌：上面是電流，下面是電阻。一邊 0、一邊正常態 = 超導二極體在整流。文字寫哪一邊導通、每一段切得對不對、電阻、功率。")
+], help="固定溫度、磁場，用一樣大的 +I、−I 輪流灌：左邊的軸是電流，右邊的軸是電壓（也可以分成上下兩張：電流、電阻）。一邊 0、一邊正常態 = 超導二極體在整流。文字寫哪一邊導通、每一段切得對不對、電阻、功率。")
 def switch_pm(fig, items, p):
     items = [it for it in items if _requires(it.info)][:MOST]
     if not items:
@@ -187,8 +246,13 @@ def switch_pm(fig, items, p):
         lo, hi = (to_float(t) for t in ends)
     top = max(float(np.nanmax(np.abs(g["I"]))) for g in got)
     is_, iu = _scale(top, "A")
+    together = p.get("sw_look", LOOK[0]) == LOOK[0] and all(g["V"] is not None and g["seg"] for g in got)
+    want, clock = p.get("sw_x", ALONG[0]), [when(g) for g in got]
+    timed = (want == ALONG[1] or want == ALONG[0] and together) and all(t is not None for t, _ok in clock)
+    for g, (t, _ok) in zip(got, clock):
+        g["at"] = t if timed else np.asarray(g["n"], float)
     one = all(len(g["I"]) == len(got[0]["I"]) and np.allclose(g["I"], got[0]["I"], rtol=0.02, atol=0.02 * top) for g in got)      # 電流都一樣：只畫一次
-    rows = [("I", got[0])] + [("R", g) for g in got] if one else [(k, g) for g in got for k in ("I", "R")]
+    rows = [("IV", g) for g in got] if together else [("I", got[0])] + [("R", g) for g in got] if one else [(k, g) for g in got for k in ("I", "R")]
     lots = max(len(g["seg"]) for g in got) > MANY
     each = [each_segment(g) if lots else None for g in got]
     tall = [0.8 if k == "I" else 1.0 for k, _g in rows]
@@ -202,8 +266,18 @@ def switch_pm(fig, items, p):
     for i, (kind, g) in enumerate(rows):
         ax = fig.add_subplot(gs[i], sharex=first)
         first = first or ax
+        if kind == "IV":
+            vs, vu = _scale(max(float(np.nanmax(np.abs(q["V"]))) for q in got), "V")
+            _draw_one(ax, g, g["at"], is_, vs, (iu, vu), name[g["run"]], 1.75 if len(got) > 1 else 1.35)      # 好幾筆：上面留位置放圖例
+            if len(got) > 1:
+                ax.legend(fontsize=7, loc="upper right")
+            if p.get("sw_bad", True):
+                _wrong(ax, g)
+            if i < len(rows) - 1:
+                ax.tick_params(labelbottom=False)
+            continue
         y, s, col = (g["I"], is_, BLUE) if kind == "I" else (g["y"], rs, PURPLE)
-        ax.plot(g["n"], y / s, drawstyle="steps-mid", color=col, lw=1.2, label=("電流 " if kind == "I" else "") + name[g["run"]])
+        ax.plot(g["at"], y / s, drawstyle="steps-mid", color=col, lw=1.2, label=("電流 " if kind == "I" else "") + name[g["run"]])
         ax.axhline(0, color="0.7", lw=0.7, zorder=0, gid="nohover")
         ax.set_ylabel(f"I ({iu})" if kind == "I" else f"{g['name']} ({ru})")
         span = float(np.nanmax(y) - np.nanmin(y)) / s if np.isfinite(y).any() else 1.0
@@ -212,23 +286,24 @@ def switch_pm(fig, items, p):
             if len(got) > 1:
                 ax.legend(fontsize=7, loc="upper right")
             if p.get("sw_bad", True):
-                half = 0.5 * float(np.median(np.diff(g["n"]))) if len(g["n"]) > 1 else 0.5
-                for (a, b), ok in zip(g["seg"], g["good"]):
-                    if not ok:
-                        ax.axvspan(g["n"][a] - half, g["n"][b - 1] + half, color=RED, alpha=0.18, lw=0, gid="nohover")
+                _wrong(ax, g)
         if i < len(rows) - 1:
             ax.tick_params(labelbottom=False)
     if any(each) and p.get("sw_each", True):                                 # 最後才加：「看哪張」照由上到下排
         _draw_each(fig.add_subplot(outer[1]), got, name, each)
-    ax.set_xlabel("第幾次讀數" if not got[0]["xu"] else f"{got[0]['x']} ({got[0]['xu']})")
+    ax.set_xlabel("時間 (s)" if timed else "第幾次讀數" if not got[0]["xu"] else f"{got[0]['x']} ({got[0]['xu']})")
+    step = max(float(np.median(np.diff(g["at"]))) if len(g["at"]) > 1 else 1.0 for g in got) or 1.0      # 第幾次讀數就是 1
+    spot = lambda g, v: float(np.interp(v, g["n"], g["at"]))      # noqa: E731    「第幾次讀數到第幾次」→ 橫軸上的位置
     if lo is not None and hi is not None and hi > lo:
-        first.set_xlim(lo - 0.5, hi + 0.5)
+        first.set_xlim((spot(got[0], lo) if timed else lo) - 0.5 * step, (spot(got[0], hi) if timed else hi) + 0.5 * step)
     elif any(each):
-        first.set_xlim(min(g["n"][0] for g in got) - 0.5, max(g["n"][g["seg"][min(SHOW, len(g["seg"])) - 1][1] - 1] for g in got if g["seg"]) + 0.45)
+        first.set_xlim(min(g["at"][0] for g in got) - 0.5 * step, max(g["at"][g["seg"][min(SHOW, len(g["seg"])) - 1][1] - 1] for g in got if g["seg"]) + 0.45 * step)
         ax.set_xlabel(ax.get_xlabel() + "，只放前面")
     else:
-        first.set_xlim(min(g["n"][0] for g in got) - 0.5, max(g["n"][-1] for g in got) + 0.5)
+        first.set_xlim(min(g["at"][0] for g in got) - 0.5 * step, max(g["at"][-1] for g in got) + 0.5 * step)
     lines, cards, table = [], [], []
+    if timed and not all(ok for _t, ok in clock):
+        lines.append("時間：量的時候沒有記，用整筆量了多久平均分的（每一段前面回 0、等的那幾秒也分進去了）。要真的時間：notebook V6 之後、🔬 量測的「方波…」都會記")
     for g in got:
         r, amp_ = f"{name[g['run']]}：", float(np.median(np.abs([np.mean(g["I"][a:b]) for a, b in g["seg"]]))) if g["seg"] else np.nan
         size = f"|I| = {_si(amp_, 'A')}"
@@ -265,14 +340,15 @@ def switch_pm(fig, items, p):
     if best:
         n, bad = len(best["good"]), best["early"] + best["stuck"]
         cards = [("切對", f"{n - bad} / {n} 段"), ("有電阻", side_word(best["on"])), ("電阻", f"{_low(best).partition('（')[0]} ↔ {_si(best['hi'], 'Ω')}"), ("功率 I²R", _si(float(np.nanmedian(np.abs(best["I"][best["normal"]]))) ** 2 * best["hi"], "W"))]
-    export = {f"switch_run{g['run']}": (["count", "I (A)", "V (V)", f"{g['name'] if g['unit'] != 'V' else 'V/I'} (Ohm)", "normal"],
-                                        [[float(a), float(b), "" if g["V"] is None else float(c), float(d), int(e)] for a, b, c, d, e in zip(g["n"], g["I"], g["V"] if g["V"] is not None else g["I"], g["R"], g["normal"])]) for g in got}
+    export = {f"switch_run{g['run']}": (["count", "I (A)", "V (V)", f"{g['name'] if g['unit'] != 'V' else 'V/I'} (Ohm)", "normal"] + (["time (s)"] if timed else []),
+                                        [[float(a), float(b), "" if g["V"] is None else float(c), float(d), int(e)] + ([float(t)] if timed else []) for a, b, c, d, e, t in zip(g["n"], g["I"], g["V"] if g["V"] is not None else g["I"], g["R"], g["normal"], g["at"])]) for g in got}
     export["switch_summary"] = (["run", "|I| (A)", "normal side (+1 / -1)", "R low (Ohm)", "R high (Ohm)", "segments", "switched too early", "did not switch"], table)
     if any(each):
         export["switch_segments"] = (["run", "segment", "normal side", "difference from ideal (%)", "correct"],
                                      [[g["run"], int(k_), int(o_), float(d_), int(ok_)] for g, e in zip(got, each) if e for k_, o_, d_, ok_ in zip(e["k"], e["on"], e["d"], e["good"])])
         lines.append(f"超過 {MANY} 段：上面只放前面 {SHOW} 段（要看別的地方：左邊「只看第幾次讀數到第幾次」）" + ("，最下面那張是全部" if p.get("sw_each", True) else ""))
-    return Result(text="\n".join(lines), cards=cards, export=export)
+    acts = [("分成上下兩張（電流、電阻）", lambda app: one_page(app, False))] if together else [("電流、電壓畫在同一張", one_page)] if all(g["V"] is not None and g["seg"] for g in got) else []
+    return Result(text="\n".join(lines), cards=cards, export=export, actions=acts)
 
 
 def _scale(v, unit):

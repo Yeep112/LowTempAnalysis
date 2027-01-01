@@ -15,6 +15,7 @@ from dataclasses import replace
 import numpy as np
 
 LEAST = 8                 # 一條至少幾點，才看得出是一條一條量的
+FEW = 4                   # 比 LEAST 少的：要每一條都一路往同一邊、慢軸每個值只出現一次才算（v2.222.0：方波找電流那一筆，兩邊都有電阻就停，一條常常只有五、六點）
 MOST = 4001               # 換成同一組電流之後，一條最多幾點
 
 
@@ -23,13 +24,17 @@ def lines(slow, fast):
     或本來就不是一條一條的 → None（照以前的）。"""
     slow, fast = np.asarray(slow, float), np.asarray(fast, float)
     n = len(slow)
-    if n < 3 * LEAST:
+    if n < 3 * FEW:
         return None
     cut = np.flatnonzero((slow[1:] != slow[:-1]) & ~(np.isnan(slow[1:]) & np.isnan(slow[:-1]))) + 1
     ends = np.concatenate([[0], cut, [n]])
     k = np.diff(ends)
-    if len(k) < 3 or np.median(k) < LEAST:
+    if len(k) < 3 or np.median(k) < FEW:
         return None
+    if np.median(k) < LEAST:
+        ways = {float(w) for a, b in zip(ends[:-1], ends[1:]) for w in np.unique(np.sign(np.diff(fast[a:b])))}
+        if len(ways) != 1 or 0.0 in ways or len(np.unique(slow[ends[:-1]])) != len(k):
+            return None
     first = int(k[0])
 
     def again(a, m):

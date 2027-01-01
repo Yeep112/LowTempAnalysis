@@ -392,6 +392,8 @@ def repeat(fig, items, p):
     if max(b["stat"]["n"] for b in bs) < 10:
         advice.append("I⁺、I⁻ 輪流各量 10 次以上：現在最多 " + str(max(b["stat"]["n"] for b in bs)) + " 對")
     actions = [("把找到的降溫填進去，自己改", _filler(starts))] if how == "log" and starts else [("設定冷凍機 log（自動分第幾次降溫）", lambda app: app.open_fridge())] if how == "none" else []
+    if len(bs) == 1 and min(len(bs[0]["plus"]), len(bs[0]["minus"])) >= 2 and not any(b["cond"][3] for b in bs):
+        actions.append(("方波要灌多少電流（正負疊在一起看）", open_wave))
     there = {r["run"] for b in bs for r in b["plus"] + b["minus"]}
     lines = LO.said([(it.run_id, "條件（溫度、磁場、閘極）和別筆不一樣、正負配不到兩對，或找不到跳起來的地方") for it in items if it.run_id not in there]) + lines
     return Result(text="\n".join(lines), cards=cards, advice=advice, actions=actions, taken={r: sum(q["off"] for q in reads if q["run"] == r) for r in {q["run"] for q in reads}},
@@ -412,3 +414,10 @@ def open_page(app):
 
 
 open_page.offer = offer
+
+
+def open_wave(app):
+    """正負對折那一頁，直接標出方波可以用的電流（v2.221.0）。"""
+    from . import mirror as MR
+    app.features.select(MR.NAME)
+    MR.show_wave(app)

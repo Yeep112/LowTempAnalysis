@@ -292,6 +292,9 @@ class Engine:
         """只檢查、不動：回傳 {"spec", "points", "seconds", "name", "db", "dim"}（介面開始前顯示）。2D：spec 有 "slow"。"""
         cur = self._current_values()
         from . import dbwriter as DW
+        from . import square as SQ
+        if SQ.is_square(spec):                               # v2.222.0：方波（走磁場 → 試電流 → 方波）
+            return SQ.plan(self.cfg, spec, cur, confirm)
         if SW.is_2d(spec):
             clean, ss, fs = SW.check2d(self.cfg, spec, current=cur, confirm=confirm)
             db = DW.pick_db(clean["folder"], clean["new_db"]) if clean["folder"] else ""
@@ -311,9 +314,10 @@ class Engine:
             plan = self.plan_sweep(spec, confirm=confirm)
             if not plan["db"]:
                 raise SW.SpecError("還沒選樣品資料夾（.db 要放哪）")
-            clean = plan["spec"]
-            two = plan["dim"] == 2
-            self._need_output_on([clean["sweep"], clean.get("slow")] + list(clean.get("fixed") or {}))
+            from . import square as SQ
+            todo, two, square = plan["spec"], plan["dim"] == 2, SQ.is_square(plan["spec"])
+            clean = SQ.view(todo) if square else todo        # 方波的設定不一樣：下面共用的那幾行看的是 view
+            self._need_output_on([clean["sweep"], clean.get("slow"), clean.get("field")] + list(clean.get("fixed") or {}))
             xs = SW.setpoints(clean["start"], clean["stop"], clean["points"], clean["twoway"] and not two)
             o = self.cfg["outputs"][clean["sweep"]]
             so = self.cfg["outputs"][clean["slow"]] if two else {}
@@ -327,7 +331,7 @@ class Engine:
                              "name": plan["name"], "db": plan["db"], "run_id": None, "run_id_back": None,
                              "twoway": bool(two and clean.get("twoway")), "template": clean["template"]}
             self.result = None
-            title = (SW.TEMPLATES2D if two else SW.TEMPLATES)[clean["template"]]["title"]
+            title = "方波" if square else (SW.TEMPLATES2D if two else SW.TEMPLATES)[clean["template"]]["title"]
             self.job = {"name": f"量測 {title}", "kind": "sweep", "target": clean["stop"],
                         "start": clean["start"], "t0": time.time(), "steps": plan["points"], "done": 0,
                         "seconds": plan["seconds"]}
@@ -338,8 +342,8 @@ class Engine:
             self._abort.clear()
             self._released.clear()
             self.note(f"開始量測：{plan['name']}（{plan['points']} 點，約 {SW.fmt_seconds(plan['seconds'])}）→ {plan['db']}")
-            self._worker = threading.Thread(target=self._run_sweep2d if two else self._run_sweep, args=(clean, xs, plan),
-                                            daemon=True)
+            work = (lambda *a: SQ.run(self, *a)) if square else self._run_sweep2d if two else self._run_sweep
+            self._worker = threading.Thread(target=work, args=(todo, xs, plan), daemon=True)
             self._worker.start()
         if wait:
             self._worker.join()

@@ -570,9 +570,19 @@ def _square(app):
     """「複製方波的參數」：現在這張圖有就按；沒有就說怎麼選（v2.220.0）。"""
     f = next((f for t, f in getattr(getattr(app, "result", None), "actions", None) or [] if t == "複製方波的參數"), None)
     if f is None:
-        app.status("先選正、負電流各一張 2D，開「二極體效應 JDE」；正負差得不夠多的樣品不會有", "info")
+        app.status("先選正、負電流各一張 2D，開「二極體效應 JDE」；或同一個磁場的正、負 IV，開「正負對折比較」。正負差得不夠多的樣品不會有", "info")
         return None
     return f(app)
+
+
+def _wave(app):
+    """正負 IV 疊在一起、標出方波的電流範圍（v2.221.0）；選的不是 1D 就說怎麼選。"""
+    from ..analysis1d import repeat as RP
+    infos = app._selected_infos()
+    if not infos or any(getattr(i, "is_2d", False) for i in infos):
+        app.status("先選同一個磁場的 0 → +I、0 → −I（1D），各一筆以上，再按一次", "info")
+        return None
+    return RP.open_wave(app)
 
 
 def action_map(app):
@@ -618,7 +628,7 @@ def action_map(app):
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
-            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app),
+            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app), "wave": lambda: _wave(app),
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),

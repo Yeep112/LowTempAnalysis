@@ -414,7 +414,15 @@ class SweepPanel:
         ttk.Button(bt, style="Small.TButton", text="存", width=4, command=self.ask_save_batch).grid(row=0, column=3, padx=(4, 0))
         ttk.Button(bt, style="Small.TButton", text="刪", width=4, command=self.remove_batch).grid(row=0, column=4, padx=(4, 0))
         self._refresh_batches()
-        self.btn_pairs = None
+        self.btn_pairs = self.btn_square = None
+        if self.dim == 1:                                # v2.222.0：走磁場 → 試電流 → 方波，一次排好
+            self.btn_square = ttk.Button(qf, style="Small.TButton", text="方波（±I 輪流切換）…", command=self.open_square)
+            self.btn_square.grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            try:
+                from ..gui.widgets import Tooltip
+                Tooltip(self.btn_square, "超導二極體的開關：每個磁場把電流由小到大、直接用 ±I 試，找只有一邊有電阻的電流（寫一段磁場就連磁場一起找），再輪流灌 ±I。可以排進去，也可以存成 notebook 在真的儀器上跑")
+            except Exception:
+                _swallowed()
         if self.dim == 2:                                # v2.169.0：一次排好一整串
             self.btn_pairs = ttk.Button(qf, style="Small.TButton", text="每個溫度量正、負兩張…", command=self.open_pairs)
             self.btn_pairs.grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
@@ -956,6 +964,15 @@ class SweepPanel:
         self.pairs = PairDialog(self)
         return self.pairs
 
+    def open_square(self, qid=None, spec=None):
+        """「方波」小視窗（square_ui）；qid、spec：改排隊裡的那一項。"""
+        if not self.outputs:
+            self.con.say("✗ 量測引擎還沒準備好，等一下再按")
+            return None
+        from .square_ui import SquareDialog
+        self.square = SquareDialog(self, qid, spec)
+        return self.square
+
     def _queue_items(self):
         return [x for kind, x in self._qrows if kind == "q"]
 
@@ -1013,6 +1030,8 @@ class SweepPanel:
         if int(got[0].get("dim") or 1) != self.dim:
             self.con.say(f"排隊 #{qid} 是 {got[0].get('dim')}D：到「{got[0].get('dim')}D 量測」分頁改")
             return None
+        if spec.get("template") == "square":                  # 方波有自己的小視窗
+            return self.open_square(qid, spec) and spec
         self.fill_spec(spec)
         self.editing = qid
         self._edit_keep = {k: spec[k] for k in ("wait_T", "wait_tol", "wait_max") if k in spec}
@@ -1218,6 +1237,9 @@ class SweepPanel:
             txt = (("⚠ 停在第 %d 點" % res.get("points", 0)) if res.get("aborted") else f"✓ 量完 {res.get('points', 0)} 點") \
                 + (f"：run {res['run_id']}（{os.path.basename(res.get('db') or '')}）" if ok else "") \
                 + (f"\n{res['error']}" if res.get("error") else "")
+            if res.get("waves") is not None and not res.get("error"):      # 方波：量了幾個磁場、哪幾筆；沒量到的說去哪裡看
+                txt = ("⚠ 停在一半：" if res.get("aborted") else "✓ " if res["waves"] == res.get("fields") else "⚠ ") + f"方波 {res.get('fields')} 個磁場量了 {res['waves']} 個" \
+                    + (f"：run {'、'.join(map(str, res['runs']))}" if res["waves"] else "（只有 IV）") + ("" if res["waves"] == res.get("fields") or res.get("aborted") else "。為什麼沒量：看下面紀錄的 ✗")
             self._show_open(ok)
         if self.prog_lab.cget("text") != txt:
             self.prog_lab.configure(text=txt)
@@ -1572,4 +1594,4 @@ class SweepPanel:
         if not res.get("db") or res.get("run_id") is None:
             self.con.say("還沒有量完的 run")
             return False
-        return self.con.open_in_analysis(res["db"], res["run_id"])
+        return self.con.open_in_analysis(res["db"], res.get("runs") or res["run_id"])      # 方波：每個磁場一筆，一起選

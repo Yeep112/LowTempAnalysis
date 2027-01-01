@@ -24,7 +24,7 @@ from ..core.registry import P, Result, analysis
 from ._common import load_view, near_T, to_float
 from ..core.common import fmt_T
 from ..analysis1d._common import crossed, dot
-from ..core import fridgelog as FL, gapless as GL, leftout as LO, limits as LM, measurement as M, oneway as OW, stylekey as SK, tpower as TP
+from ..core import fridgelog as FL, gapless as GL, leftout as LO, limits as LM, measurement as M, oneway as OW, stylekey as SK, tpower as TP, wave as WV
 from . import _izero as I0
 from . import _jumps as J
 from . import _average as AV
@@ -288,23 +288,13 @@ def switch_best(got, pairs, ok, by):
 
 
 def switch_code(best, got, pairs, bu, unit):
-    """「複製方波的參數」（v2.220.0）：上面那個寫成 notebook 第 1 格的樣子，貼上去蓋掉同名的那幾行；手抄容易弄錯正負號、μA。磁場不是 T、電流不是 A 的 → ""。
-    磁場是量的時候磁鐵設的值（沒有扣中心）。I_MAX 是安全的上限，不替使用者填，只寫至少要多大。"""
+    """「複製方波的參數」（v2.220.0）：上面那個寫成 notebook 的參數（core/wave.code）。磁場不是 T、電流不是 A 的 → ""。"""
     if best is None or not bu.endswith("T") or not unit.endswith("A"):
         return ""
     w, i = best
     a, b = pairs[i]
-    ua = lambda x, k=4: f"{float(f'{1e6 * x:.{k}g}'):g}"      # noqa: E731    後面會接 e-6：不能自己又寫成 4.2e+02
-    c, T_K = got[i]["c"], next((q["it"].T for q in (a, b) if q["it"].T is not None), None)
-    does = f"I {'>' if w['on'] > 0 else '<'} 0 那一邊{'只會先跳一步' if w['part'] is not None else '會有電阻'}" + (f"，約 {M.si_text(w['V'], 'V', 3)}" if np.isfinite(w["V"]) and w["V"] > 0 else "")
-    out = [f"# 從 run {AV.who(a)}、{AV.who(b)} 算的（LowTempAnalysis 的 JDE 頁）。貼到第 1 格，蓋掉同名的那幾行；磁場要自己設好"]
-    out += [f"T_K      = {T_K:.4g}"] if T_K is not None else []
-    out += [f"B_mT     = {1e3 * w['B']:.4g}" + (f"      # 對照那一筆：{1e3 * (2 * c - w['B']):.4g}" if np.isfinite(c) else ""),
-            f"I_b      = {ua(w['I'])}e-6      # {ua(w['lo'])} ~ {ua(w['hi'])} μA 都可以；{does}"]
-    if w["hop"] > 0:
-        out.append(f"V_TH     = {ua(w['hop'] / 2, 2)}e-6      # 最先跳的那一步大約 {M.si_text(w['hop'], 'V', 2)} 的一半")
-    out.append(f"# I_MAX 自己決定（樣品能承受的上限）：至少要比 {ua(w['first'])} μA 大一點，量之前的檢查才掃得到兩邊")
-    return "\n".join(out) + "\n"
+    T_K = next((q["it"].T for q in (a, b) if q["it"].T is not None), None)
+    return WV.code(f"run {AV.who(a)}、{AV.who(b)}", T_K, w["B"], 2 * got[i]["c"] - w["B"], w["I"], w["lo"], w["hi"], WV.does(w["on"], w["V"], w["part"] is not None), w["hop"], w["first"])
 
 
 def switch_words(best, got, names, ok, ss, bu, cur):
@@ -552,6 +542,15 @@ def faded(ax, x, y, alone, hole=None, **kw):
     ln, = ax.plot(x, np.where(wide, y, np.nan), "-", **dict(kw, alpha=0.3, label="_nolegend_"))
     SK.note(ln, PALE, kw.get("label"))._lta_pale = True                      # 論文的圖說照這個寫淡色是什麼
     return ax.plot(x, np.where(alone, np.nan, y), "-", **kw)[0]
+
+
+def _mixed(uneven, got, names, told):
+    """只有一邊先跳一小步的磁場有幾個 → 一行（v2.221.0：預設不畫淡了，使用者 2027-01-01「可以顯示正常顏色就好」，改在這裡寫）；沒有 → []。"""
+    n = [(nm, int(w.sum()), int(np.isfinite(q["d"]).sum())) for w, q, nm in zip(uneven, got, names) if w is not None and w.any()]
+    if not n:
+        return []
+    return ["只有一邊先跳一小步的磁場：" + "、".join((f"{nm} " if len(got) > 1 else "") + f"{k} 個（共 {m} 個）" for nm, k, m in n) + "。ΔI、I⁺ + I⁻ 在那裡是兩種不同的跳變相減"
+            + ("，圖上是淡色" if told else "；要看是哪幾段：「輔助 → 標出：只有一邊先跳的」")]
 
 
 def hollow(ax, q, y, ss, fs, mk, col, owner):
@@ -998,8 +997,8 @@ def _warm(items, p, progress):
     P("jde_align", "整條移了的先對齊再平均", False, section="ΔI", shared=True, active=lambda p: bool(p.get("jde_avg")), needs="勾了同樣條件重掃的平均", tip=AV.ALIGN),
     P("jde_jump", "標出跳點", True, section="ΔI", tip="ΔI 那張圖上的細直線：Ic 一格就跳到另一個高度的磁場（藍 = I⁺、橘 = I⁻），淡色塊 = ΔI 因為兩頭各跳一次而高（低）一截的地方。選好幾個溫度時只寫在文字結果"),
     P("jde_band", "標出和 0 分不出來的範圍", True, section="ΔI", tip="I⁺ + I⁻（和 η）那張圖的灰色：校正後不到兩倍誤差，線落在裡面 = 看不出正負不一樣大。誤差 = 讀數的誤差、點和點之間的隨機跳動，取大的；兩張之間溫度飄掉的不在裡面。選好幾個溫度時每個磁場畫最大的那一個"),
-    P("jde_pale", "淡色：只有一邊先跳", True, aux=True, shared=True, tip="有的磁場只有一個方向的電流先跳一小步，另一個方向直接整個跳上去：ΔI、I⁺ + I⁻、η 在那裡是兩種不同的跳變相減，畫成淡色；Ic 那張把先跳的那一小步畫成空心點。"
-      "不對稱會不會只是那一小步造成的：「用哪一個 Ic」改成主要跳上去的，兩邊就是同一種。關掉 = 整條同一個顏色，數字不變"),
+    P("jde_onestep", "標出：只有一邊先跳的（淡色）", False, aux=True, shared=True, tip="有的磁場只有一個方向的電流先跳一小步，另一個方向直接整個跳上去：ΔI、I⁺ + I⁻、η 在那裡是兩種不同的跳變相減。勾了那幾段畫成淡色，Ic 那張把先跳的那一小步畫成空心點；"
+      "不勾整條同一個顏色，文字結果照樣寫有幾個磁場。數字不變。想兩邊都用同一種：「用哪一個 Ic」改成主要跳上去的"),
     P("jde_eta", "加畫：η 對磁場", False, aux=True, shared=True, tip="η =（I⁺ + I⁻）÷（I⁺ − I⁻），I⁻ 是負的；就是文獻的（Ic⁺ − |Ic⁻|）÷（Ic⁺ + |Ic⁻|），二極體效率。除過大小，不同溫度、不同樣品比得起來"),
     P("jde_T", "加畫：ΔI、不對稱對溫度", False, aux=True, shared=True, tip="一個溫度一點：ΔI 的最大值、I⁺ + I⁻ 差最多的地方差多少。⇩ CSV 的 dI_by_T 一個溫度一列。要選兩個溫度以上"),
     P("jde_map", "加畫：不對稱的色圖（磁場 × 溫度）", False, aux=True, shared=True, tip="五個溫度以上才有：一個溫度一列，顏色 = I⁺ + I⁻（紅 = I⁺ 大、藍 = I⁻ 大、白 = 一樣大）；同時勾了「η 對磁場」，顏色就是 η。"
@@ -1113,7 +1112,7 @@ def diode(fig, items, p):
     ax._lta_rows = 2                                                        # 三張以上：放不下就往下捲，不要擠扁
     halves = [one_sided(a, b, q, by) if i in ok else None for i, ((a, b), q) in enumerate(zip(pairs, got))]
     uneven = [None if s is None else (s["up"] != s["down"]) & np.isfinite(q["d"]) for s, q in zip(halves, got)]      # 只有一邊先跳一小步的磁場：畫淡
-    lopsided, tell = any(w is not None and w.any() for w in uneven), bool(p.get("jde_pale", True))
+    lopsided, tell = any(w is not None and w.any() for w in uneven), bool(p.get("jde_onestep"))
     alone_ = [w if tell else None for w in uneven]
     hole = [torn(a, b, q["near"]) if i in ok else None for i, ((a, b), q) in enumerate(zip(pairs, got))]
     seconds = [second_pair(*pairs[i], by) for i in range(len(pairs))]          # 換成另一種 Ic 的 ΔI、I⁺ + I⁻（有兩種的才有；v2.205.0）
@@ -1353,7 +1352,7 @@ def diode(fig, items, p):
         lines = [AV.offer(again)] + lines
     checked = [t for i, j, r in fours for t in strict_lines(r, pairs[i], pairs[j], names[i].rstrip(" ↑↓") if heat else "", cur, ss, bu)]
     odd, odd_ids = T.spikes([q for g in pairs for q in g], lambda q: (side_line(q, by), used(q, by)), call, ss, fs, bu, unit)
-    lines = ([f"⚠ {'、'.join(tagged[i] for i in short_)}：沒有一個磁場 I⁺、I⁻ 兩邊都掃得到 Ic，沒有畫 ΔI、不對稱"] if short_ else []) + [t for g in pairs for t in [SM.uneven(*g)] if t] + left_words(lone, alone, pairs, could) + LO.said(_no_line(items, parts, by)) + [f"⚠ {T.two_temps(*pairs[i])}：I⁺（run {AV.who(pairs[i][0])}）、I⁻（run {AV.who(pairs[i][1])}）標的溫度不一樣，I⁺ + I⁻ 裡面混了溫度造成的差。"
+    lines = ([f"⚠ {'、'.join(tagged[i] for i in short_)}：沒有一個磁場 I⁺、I⁻ 兩邊都掃得到 Ic，沒有畫 ΔI、不對稱"] if short_ else []) + [t for g in pairs for t in [SM.uneven(*g)] if t] + _mixed(uneven, got, tagged, tell) + left_words(lone, alone, pairs, could) + LO.said(_no_line(items, parts, by)) + [f"⚠ {T.two_temps(*pairs[i])}：I⁺（run {AV.who(pairs[i][0])}）、I⁻（run {AV.who(pairs[i][1])}）標的溫度不一樣，I⁺ + I⁻ 裡面混了溫度造成的差。"
                                                           "標錯的話在清單按 F2 改成對的溫度" for i in mixed_T] + [w for t, s in zip(part, done) for w in (t, s) if w] + checked + odd + jump_head([got[i] for i in ok], [names[i] for i in ok], cur, ss, bu) + lines
     if any(verdict(got[i]) == "field" and not got[i]["given"] for i in ok):
         lines.append(("" if many else "  ") + "中心是假設正負對稱找出來的，拆開的「不變號」會被壓到最小；知道真正的零磁場（霍爾探頭、消磁之後）就填在參數「真正的零磁場」")
@@ -1477,9 +1476,9 @@ def diode(fig, items, p):
         todo = [q[1] for q in CT.missing(seen_)]                              # 只看清單看得到的；自己勾的只在那個視窗裡（v2.213.0）
         if todo:
             advice.append(f"對照實驗（排除假的二極體效應）：清單裡看得到 {len(seen_)} 項，還沒看到的 {len(todo)} 項：{'、'.join(todo[:4])}{'…' if len(todo) > 4 else ''}。要排除什麼、怎麼做：按圖上方「對照實驗」")
-    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, taken=T.by_hand(parts), hide_aux=(() if lopsided else ("jde_pale",)) + (() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if enough else ("jde_map",)) + (() if fours else ("jde_strict",)),
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, taken=T.by_hand(parts), hide_aux=(() if lopsided else ("jde_onestep",)) + (() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if enough else ("jde_map",)) + (() if fours else ("jde_strict",)),
                   pick=dict(ax=ax, axes=[ax, axw, axd] + ([axe] if more else []), move_axes=[ax], names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[(t, T.stay(f)) for t, f in I0.buttons(zero, p, fs, unit, runs0)] + _pair_more(could) + ([("補上缺的另一邊", T.stay(T.add_missing))] if lone else [])
                   + [(t, T.stay(f)) for t, f in SM.buttons([m for g in both_ for q in g if q is not None for m in AV.members(q)], p)] + T.fix_actions([q for g in both_ for q in g if q is not None], odd_ids) + [("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + ([("移了的對齊再平均", T.stay(AV.align_now))] if AV.moved_only(meant) else []) + [("看描得對不對", lambda app: app.features.select(T.NAME)), ("對照實驗", open_controls)] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)])
-                  + ([("複製方波的參數", lambda app: app.copy_text(wave, "已複製：貼到方波 notebook 的第 1 格。I_MAX 沒有填，要自己決定"))] if wave else []),
+                  + ([("複製方波的參數", lambda app: app.copy_text(wave, WV.COPIED))] if wave else []),
                   hint="刪掉一點：在任何一張圖上點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")
