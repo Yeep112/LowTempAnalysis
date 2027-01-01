@@ -15,6 +15,11 @@
 
 ## v2.224.0（2027-01-01）：方波 notebook 一格全包、每次說下一步；JDE 量測進度
 
+**第一次推（faaf50a）雲端四台「前半」各有同樣兩項沒過**，都是螢幕小（1024×768）才看得出來的，本機用 1920 寬的假螢幕跑不出來：
+- 「JDE 量測進度」的「複製給方波 notebook」放在一列的最右邊，字比較寬就超出視窗 → 移到判斷結果的下面（`gui/jde_ui.py`）。
+- 「存圖每張一樣大」的測試要把視窗縮小，可是小螢幕上視窗本來就是最小的了，等不到 → 測試先放寬最小的大小（`selftest._gui_one_size`）。
+- 以後新加的視窗測試，推之前多跑一次 `xvfb-run -a -s "-screen 0 1024x768x24" python -m lta selftest --only 關鍵字`。
+
 使用者 2027-01-01 16:11「你幫我把需要定義還有執行的都整合在一起 萬一要到新的notebook能直接使用」、16:13「僅量測方波數據本身 不用到儀器呼叫」、16:20（影片）「把影片中關於方波量測的前置動作也都要包含進去 並且指導使用者一次要跑甚麼 量測分析軟體也一併納入」。
 - **notebook**（`square_nb.py`、`measure/notebook/jde_square.py` V19）：`build` 產生一格；`TOP`、`END`、`settings` 是上下兩段，中間是程式。做法、決定記在 `docs/measure-decisions.md`。
   新的：`main`（DO）、`guide`／`done`（看資料庫）、`use`（設定有改才重來）、`check`、`side`、`iv_flip`、`draw`（RUN）、lock-in、`_read_square`。v2.223.0 的兩個檔（`NB.save`、`PROGRAM`）拿掉。

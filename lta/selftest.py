@@ -22353,13 +22353,14 @@ def _gui_one_size(app, root, pump, d):
             how[tag] = app._export_figure(app.fig, p, dpi=100)
         with Image.open(p) as im:
             return im.size
-    old, geo, was = dict(app.gui_settings.get("export") or {}), root.geometry(), dict(app.plot_style)
+    old, geo, was, least = dict(app.gui_settings.get("export") or {}), root.geometry(), dict(app.plot_style), root.minsize()
     assert ST.load_style({"style": dict(size_mode=ST.SIZE_MODES[0], fig_w=1400, fig_h=800)})["fig_w"] == 800 and \
         ST.load_style({"style": dict(size_mode=ST.SIZE_MODES[1], fig_w=1400, fig_h=800)})["fig_w"] == 1400, "自己在用固定大小的不換"
     assert ST.export_cfg({"export": dict(mode="screen")})["mode"] == "box" and ST.export_cfg({"export": dict(mode="screen", picked=True)})["mode"] == "screen"
     try:
         app.gui_settings["export"] = dict(mode="screen")                    # 以前存的設定（不是自己選的）
         W, H = app.root.winfo_width(), app.root.winfo_height()
+        root.minsize(700, 480)                                              # 螢幕小的電腦，視窗本來就是最小的了
         got, seen = [], []
         for w, h in ((W, H), (W - 260, H), (W, H - 140)):
             root.geometry(f"{w}x{h}")
@@ -22401,6 +22402,7 @@ def _gui_one_size(app, root, pump, d):
             app.style_vars[key].set(str(was[key]))
         app._restyle()
         app.gui_settings["export"] = old
+        root.minsize(*least)
         root.geometry(geo)
         pump(extra=30)
     # 好幾張子圖

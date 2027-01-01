@@ -76,7 +76,7 @@ def open_progress(app):
             if q.get("code") and "copy" not in row:
                 from ..core import wave as WV
                 row["copy"] = b = ttk.Button(box, style="Accent.TButton", text="複製給方波 notebook", command=lambda: app.copy_text(row["judged"]["code"], WV.COPIED))
-                b.grid(row=1, column=3, sticky="w", pady=T.px(2))
+                b.grid(row=5, column=0, columnspan=4, sticky="w", padx=T.px(10), pady=(T.px(6), T.px(2)))      # 在判斷的下面：放右邊的話，字比較寬的電腦會超出視窗
                 Tooltip(b, "溫度、兩個磁場、方波的電流寫成 notebook 的樣子，貼到「以下不用改」那一行上面；🔬 量測的「方波…」也貼得進去。I_MAX 要自己決定")
             win.after_idle(lambda: see(said))
         judge(app, [row["scan"]] if row["scan"] is not None else row["map"], done)
@@ -89,7 +89,7 @@ def open_progress(app):
         top, tall, view = w.winfo_rooty() - body.winfo_rooty(), body.winfo_height(), sf.canvas.winfo_height()
         at = sf.canvas.canvasy(0)
         if top + w.winfo_height() > at + view and tall > view:
-            sf.canvas.yview_moveto(min(top + w.winfo_height() + T.px(40) - view, top - T.px(140)) / tall)
+            sf.canvas.yview_moveto(min(top + w.winfo_height() + T.px(80) - view, top - T.px(140)) / tall)
 
     for row in rows[:MOST]:
         box = tk.Frame(body, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
@@ -130,7 +130,7 @@ def open_progress(app):
                 buttons[s + k] = b
         row["next"] = tk.Label(box, text=JP.say(row), bg=T.CARD, fg=T.TEXT if JP.todo(row) else T.NOTE, font=T.font(9), justify="left", anchor="w", wraplength=T.px(520))
         row["next"].grid(
-            row=5, column=0, columnspan=4, sticky="ew", padx=T.px(10), pady=(T.px(4), T.px(8)))
+            row=6, column=0, columnspan=4, sticky="ew", padx=T.px(10), pady=(T.px(4), T.px(8)))
         win.lta_rows.append((row, buttons))
     if not rows:
         tk.Label(body, text="這個資料庫裡還沒有正、負輪流量的 Ic(B)、成對的掃場 2D、方波，也沒有磁場下正、負電流都量了的 IV。\n描述裡要有溫度、磁場（T_2K、By_0.5mT）才認得出來。", bg=T.CARD, fg=T.TEXT, font=T.font(10), justify="left").pack(anchor="w", padx=pad, pady=pad)
