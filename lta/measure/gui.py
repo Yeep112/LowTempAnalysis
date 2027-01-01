@@ -189,6 +189,7 @@ class Console:
         self.ask = ask or (lambda title, msg: messagebox.askyesno(title, msg, parent=root))
         self._start = start or (lambda m: CL.start_engine(m, python=CL.engine_python(m)))
         self.on_open = on_open
+        self.on_judge = None                             # v2.224.0：看掃場 2D 判斷去哪裡量（主視窗給；單獨開控制台時沒有）
         self.on_activity = None                          # v2.115.0：量到第幾點（分析頁的動態島用；只是顯示）
         self.actions = list(actions)
         self.on_telegram = on_telegram

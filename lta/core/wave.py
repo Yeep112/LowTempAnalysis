@@ -107,21 +107,31 @@ def words(w, cur, where=""):
 
 
 def code(who, T_K, B, mirror, I, lo, hi, say, hop, first):
-    """寫成 notebook 的 ② 那一格（v2.223.0 起；以前是 ① 設定的幾行）：整段貼過去取代原本的就好；手抄容易弄錯正負號、μA。
-    磁場是量的時候磁鐵設的值（沒有扣中心；T），mirror = 對照那一邊。I_max 是安全的上限，不替使用者填，只寫至少要多大。"""
+    """寫成方波 notebook 最上面「換溫度才改」那幾行（v2.224.0 起，一格版）：貼過去取代同名的就好；手抄容易弄錯正負號、μA。
+    磁場是量的時候磁鐵設的值（沒有扣中心；T），mirror = 對照那一邊。I_MAX 是安全的上限，不替使用者填，只寫至少要多大。"""
     ua = lambda x, k=4: f"{float(f'{1e6 * x:.{k}g}'):g}"      # noqa: E731    後面會接 e-6：不能自己又寫成 4.2e+02
     at = {}
     for b, tail in ((B, "建議的"), (mirror, "對照那一筆：有電阻的那一邊要對調")):
         if b is not None and np.isfinite(b):
-            at.setdefault("minus" if b < 0 else "plus", (f"{1e3 * b:.4g}", tail))
-    rows = [("T", f"{T_K:.4g}" if T_K is not None else "0.0", "溫度 (K)" + ("" if T_K is not None else "：記得填"))]
-    rows += [(k, *at.get(k, ("None", "記得填 (mT)" if not at else "要對照就填 (mT)"))) for k in ("plus", "minus")]
+            at.setdefault("MINUS" if b < 0 else "PLUS", (f"{1e3 * b:.4g}", tail))
+    rows = [("T_K", f"{T_K:.4g}" if T_K is not None else "0.0", "溫度 (K)" + ("" if T_K is not None else "：記得填"))]
+    rows += [(k, *at.get(k, ("None", "記得填 (mT)" if not at else "要對照就填 (mT)"))) for k in ("PLUS", "MINUS")]
     rows.append(("I_b", ua(I) + "e-6", f"{ua(lo)} ~ {ua(hi)} uA 都可以；{say}"))
     if hop > 0:
-        rows.append(("V_th", ua(hop / 2, 2) + "e-6", f"最先跳的那一步大約 {M.si_text(hop, 'V', 2)} 的一半"))
-    out = [f"# 從 {who if who.endswith('）') else who + ' '}算的（LowTempAnalysis）。整段貼到方波 notebook 的 ② 那一格，取代原本的", "jde.this("]
-    out += [f"    {k:<5} = {v + ',':<12} # {tail}" for k, v, tail in rows]
-    return "\n".join(out + [")", f"# ① 的 I_max 自己決定（樣品能承受的上限）：至少要比 {ua(first)} uA 大一點，才掃得到兩邊"]) + "\n"
+        rows.append(("V_TH", ua(hop / 2, 2) + "e-6", f"最先跳的那一步大約 {M.si_text(hop, 'V', 2)} 的一半"))
+    out = [f"# 從 {who if who.endswith('）') else who + ' '}算的（LowTempAnalysis）。貼到方波 notebook 的「以下不用改」那一行上面，會蓋掉上面同名的"]
+    out += [f"{k:<5} = {v:<10} # {tail}" for k, v, tail in rows]
+    return "\n".join(out + [f"# I_MAX 自己決定（樣品能承受的上限）：至少要比 {ua(first)} uA 大一點，才掃得到兩邊"]) + "\n"
 
 
-COPIED = "已複製：貼到方波 notebook 的 ② 那一格，取代原本的；或到 🔬 量測 → 1D →「方波…」按「貼上分析頁複製的參數」。I_max 沒有填，要自己決定"
+def auto(who, T_K, B=None, mirror=None):
+    """不寫死電流的（v2.224.0）。沒給磁場（+I、−I 分開掃的 2D 只能參考）：叫 notebook 沿著磁場、每個磁場正負輪流量過再決定；
+    給了（差很小的）：寫磁場，電流讓它在當下的磁通狀態自己定。"""
+    at = {k: (f"{1e3 * b:.4g}", "差最多的那附近；電流它自己用細的找法定") if b is not None else ('"auto"', "看 DO = 8 掃出來的決定") for k, b in (("PLUS", B), ("MINUS", mirror))}
+    rows = [("T_K", f"{T_K:.4g}" if T_K is not None else "0.0", "溫度 (K)" + ("" if T_K is not None else "：記得填")), *((k, *v) for k, v in at.items()),
+            ("I_b", "None", "自己找")]
+    return "\n".join([f"# 從 {who if who.endswith('）') else who + ' '}看的（LowTempAnalysis）。貼到方波 notebook 的「以下不用改」那一行上面，會蓋掉上面同名的"] + [f"{k:<5} = {v:<10} # {tail}" for k, v, tail in rows]
+                     + ["# " + ("先跑 DO = 8：沿著 SCAN 那一段磁場，每個磁場 +I、-I 輪流量。" if B is None else "差很小：N_PLUS、N_MINUS 用 15、HOLD 用 0（停越久，該是 0 的那一邊越容易自己跳）。") + "I_MAX 自己決定（樣品能承受的上限）"]) + "\n"
+
+
+COPIED = "已複製：貼到方波 notebook 的「以下不用改」那一行上面；或到 🔬 量測 → 1D →「方波…」按「貼上分析頁複製的參數」。I_MAX 沒有填，要自己決定"

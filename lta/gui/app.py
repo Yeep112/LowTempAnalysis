@@ -119,6 +119,12 @@ def glyph_toolbar(tb):
     return n
 
 
+def physics_of(key):
+    """「加畫」選項的物理意義，接在提示後面（lta/physics.py 的 AUX，v2.224.0）；沒有 → ""。"""
+    from .. import physics as PHY
+    return PHY.aux(key)
+
+
 class FitToolbar(NavigationToolbar2Tk):
     """Home 鍵：回到剛畫好時的範圍，並讓圖剛好填滿視窗。
     只留 🏠 ← → ✥ 🔍：存圖用軟體自己的「💾 存圖 / Ctrl+S」，邊界由自動排版處理（工具列窄一點，窄螢幕放得進一行）。"""
@@ -382,7 +388,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._thumb_png = {}            # (run_id, 點數) -> 縮圖 PNG（背景算好的）
         self._thumb_busy = set()
         self._apply_lite_rc()
-        self.plot_style = {**ST.DEFAULT_STYLE, **self.gui_settings.get("style", {})}
+        self.plot_style = ST.load_style(self.gui_settings)
         self.per_run = {}               # 分析名稱 -> {參數 -> {run_id: 文字}}（存在樣品資料夾）
         self._drag = None
         self._draggables = []
@@ -1763,16 +1769,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 pass
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
-        from . import dayrail
+        from . import dayrail, setrail
+        sets = self._set_rail = setrail.Rail(self, tf, self.tree)      # v2.224.0：同一次量測的框在一起（沒有的檔案不出現）
         rail = self._day_rail = dayrail.Rail(self, tf, self.tree)      # v2.216.0：左邊照日期分段（量了兩天以上才出現）
-        self.tree.configure(yscrollcommand=lambda *a_: (sb.set(*a_), self._place_seg_marks(), rail.paint(), self._key_sel.place()),
+        self.tree.configure(yscrollcommand=lambda *a_: (sb.set(*a_), self._place_seg_marks(), rail.paint(), sets.paint(), self._key_sel.place()),
                             xscrollcommand=hsb.set)
         self.tree.bind("<Configure>", lambda e: self._place_seg_marks(), add="+")
-        self.tree.grid(row=0, column=1, sticky="nsew")
-        sb.grid(row=0, column=2, sticky="ns")
-        hsb.grid(row=1, column=1, sticky="ew")          # 描述太長時可以左右捲動
+        self.tree.grid(row=0, column=2, sticky="nsew")
+        sb.grid(row=0, column=3, sticky="ns")
+        hsb.grid(row=1, column=2, sticky="ew")          # 描述太長時可以左右捲動
         tf.rowconfigure(0, weight=1)
-        tf.columnconfigure(1, weight=1)
+        tf.columnconfigure(2, weight=1)
         self.tree.tag_configure("odd", background=T.STRIPE)
         self.tree.tag_configure("crossed", foreground=T.FAINT)
         for m, col in T.MODE_COLORS.items():
@@ -1928,7 +1935,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.export_cb.bind("<<ComboboxSelected>>", self._on_export_choice)
         self._export_btn = ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export)
         self._export_btn.pack(side="left", padx=(6, 0))
-        Tooltip(self._export_btn, lambda: "存圖的大小、格式、解析度。現在：" + str(self.export_var.get() or "同畫面大小"))
+        Tooltip(self._export_btn, lambda: "複製圖、存圖的大小、格式、解析度。現在：" + str(self.export_var.get()) +
+                "\n固定（每張一樣大）：不管視窗多寬，貼到投影片都是同樣的形狀、同樣大的字（數字在「多張圖・大小」的寬、高改）\n同畫面大小：畫面多扁就存多扁")
         self._mid_is_tight = False
         self._pf_open = False
         prm.bind("<Configure>", lambda e: self._mid_tight(e.height) if e.widget is prm else None, add="+")
@@ -3977,6 +3985,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if not n:
             PN.fix_ticks(self.fig)                       # 7 筆排 2 欄：最後一格是空的那一欄也要有 X 刻度
         self._panels_hidden_now = n
+        try:
+            pairbar.refresh(self)                        # 「看哪張」亮的是現在真的看到的那一張（從一列一個溫度換回來的時候，標題那一次用的還是舊圖；v2.224.0）
+        except tk.TclError:
+            _swallowed()
         return n
 
     def _folded_hint(self, res):
@@ -4404,7 +4416,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _panel_need_own(self):
         """每張圖自己寫 X 軸時要多大。"""
         if self._fixed_size():
-            return (int(self.plot_style.get("fig_w", 1400) * T.PX), int(self.plot_style.get("fig_h", 800) * T.PX))
+            return (int(self.plot_style.get("fig_w", 800) * T.PX), int(self.plot_style.get("fig_h", 500) * T.PX))
         if self.layout_now() == ST.LAYOUTS[2]:
             return (0, 0)
         prim = self._primary_axes()
@@ -6288,6 +6300,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             except (TypeError, ValueError):
                 st[key] = self.plot_style.get(key, ST.DEFAULT_STYLE[key])
         st["lw"] = float(self.plot_style.get("lw") or 0)
+        st["box_ok"] = True
         return st
 
     # ---------------------------------------------------------------- v2.83.0：🌙 深色模式（介面和圖區一起；存圖照樣白底）
@@ -6395,6 +6408,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._plot_need = self._panel_need()
                 self._layout_plot()
                 self.root.after(220, self._after_resize_redraw)
+                self._refresh_export_choice()
+                ex = ST.export_cfg(self.gui_settings)
+                if not self._fixed_size():                    # 圖跟著視窗變形，複製出去的不跟著（v2.224.0）
+                    self.status("畫面上的圖填滿視窗；複製、存圖用「" + ST.export_label(ex) + "」" + ("，貼到投影片不會跟著視窗變扁" if ex["mode"] != "screen" else "，形狀會跟著視窗變"), "ok")
                 return
             ST.apply_style(self.fig, self.plot_style)
             self._plot_need = self._panel_need()
@@ -7343,7 +7360,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self._section_keys.setdefault(sec, []).append(prm.key)
                 continue
             var = self._param_var(store, prm)
-            tip_text = prm.tip or H.tip(a.name, prm.key)
+            tip_text = (prm.tip or H.tip(a.name, prm.key) or "") + physics_of(prm.key)
             name, empty = PR.blank(prm.label) if prm.kind == "text" and prm.lines <= 1 else (prm.label, "")      # v2.213.0：「空白 = 自動」寫在輸入框裡
             if prm.hideable and "隱藏這個選項" not in (tip_text or ""):
                 tip_text = (tip_text + "\n" if tip_text else "") + "（用不到：右鍵 →「隱藏這個選項」，所有分析頁一起隱藏）"
@@ -14168,7 +14185,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _aux_buttons(self):
         """「輔助：」那一列的每一顆：[(文字, 說明, 開著沒, 指令)]。這個功能自己的（P.aux）在前面，每張曲線圖都能加的（轉折點）在後面。"""
-        out = [(self._aux_label(q), q.tip or q.label, on, (lambda k=q.key: self.toggle_aux(k))) for q, on in self.aux_params()
+        out = [(self._aux_label(q), (q.tip or q.label) + physics_of(q.key), on, (lambda k=q.key: self.toggle_aux(k))) for q, on in self.aux_params()
                if q.key not in getattr(self, "_hide_aux", ())]
         if not self.ui_simple():                             # 簡單模式只留這個功能自己的（v2.169.0：以前整列都沒有，「負電流的磁場也反過來」在簡單模式找不到）
             out += [(text, tip, on, cmd) for _k, text, tip, on, cmd in postproc.aux_items(self) + kinkmark.aux_items(self)]

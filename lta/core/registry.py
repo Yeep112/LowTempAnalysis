@@ -193,6 +193,7 @@ class Analysis:
     titles: dict | None = None  # 介面顯示的名稱依量測方式變：{"4": "微分 dV/dI", "2": "微分 dI/dV"}（name 不變，設定照舊）
     prefetch: Callable | None = None   # (items, p)：背景先把這些 run 的逐筆計算放進快取（停在某一筆時預先算鄰近的溫度）
     requires: Callable | None = None   # (RunInfo) -> bool：額外的條件（例如兩個掃描軸都是閘極）
+    halves: bool = False        # 一次看一筆的色圖，可是選了 0→+I、0→−I 一對就拼成一張（core/bothsides，v2.224.0）
     needs_sc: str = ""          # 要有超導轉變才有意義：給不出來的那個量（v2.175.0）；空的 = 任何樣品都可以
 
     def title(self, probe=None):
@@ -203,6 +204,9 @@ class Analysis:
         """選了好幾筆的時候，這個功能要看哪幾筆：一次只看一筆的 → 第一筆（分成好幾筆量、接得起來的一起，v2.219.0）。"""
         if self.multi:
             return items
+        if self.halves and len(items) > 1:                   # +I、−I 各一張：拼成一張看（v2.224.0）
+            from .bothsides import use
+            return use(items)
         from .beside import first
         return first(items) if self.category == "2D" else items[:1]
 
@@ -272,7 +276,7 @@ def _fitting(func):
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
              progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False, needs_sc="", normal_zero=False, needs_T=False,
-             trim=None, twins=False):
+             trim=None, twins=False, halves=False):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -294,6 +298,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     needs_T=True（和 needs_sc 一起用，v2.205.0）：要對溫度畫的：沒有溫度的那幾筆拿掉並寫出來，其他的照畫。
     normal_zero=True（或 p → 要不要）：對溫度的功能（v2.179.0）：更高溫、已經回到正常態的那幾筆留著算（那個溫度沒有 Ic = Tc 的上限），其他沒有轉變的照樣拿掉。
     twins=True：磁場在同一張裡來回掃（−5 → 5 → −5 mT）的，往上、往下當成兩張交給這個功能（v2.213.0，core/legs.both）。
+    halves=True（multi=False 的色圖）：選了 0→+I、0→−I 一對 → 兩筆都給這個功能，它自己用 core/bothsides.one 拼成一張（v2.224.0）。
     trim=True（needs_sc 的都是）：電壓平掉（放大器量程滿了）之後的點不給這個功能（v2.206.0，core/limits）。不管有沒有開，平掉的都會寫出來。"""
     from . import limits as LM
     trim = bool(needs_sc) if trim is None else trim
@@ -323,7 +328,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
                             tuple(modes) if modes else None, group, icon, order, item_defaults, store,
                             compute, progressive, tuple(conditions) if conditions else None, family,
                             dict(titles) if titles else None, prefetch, requires))
-        lst[-1].needs_sc = needs_sc
+        lst[-1].needs_sc, lst[-1].halves = needs_sc, halves
         lst.sort(key=lambda a: (a.order, a.name))
         return shown                                          # 直接呼叫（批次、程式碼）也要先看有沒有超導轉變、有沒有平掉
     return deco

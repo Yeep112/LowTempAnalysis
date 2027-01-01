@@ -193,7 +193,8 @@ def jde_iv(fig, items, p):
     val = lambda v: "" if v is None else float(v)      # noqa: E731
     table = [[g["T"] if g["T"] is not None else "", g["B"], *(val(g[w][s][k]) for w in ("Ic", "Ir") for s in (1, -1) for k in (0, 1)), val(g["eta"]), _runs(g).replace("run ", ""), devices[g["cond"][3]]] for g in rows]
     ex = {"jde": (["T (K)", "B in name (T)", "Ic+ (A)", "Ic+ std (A)", "|Ic-| (A)", "|Ic-| std (A)", "Ir+ (A)", "Ir+ std (A)", "|Ir-| (A)", "|Ir-| std (A)", "eta = (Ic+ - |Ic-|)/(Ic+ + |Ic-|)", "runs", "contacts"], table)}
-    return Result(text="\n".join(said(few) + lines), cards=cards, export=ex, actions=_mates_act(items))
+    from ..core.jdeplan import links
+    return Result(text="\n".join(said(few) + lines), cards=cards, export=ex, actions=_mates_act(items) + links(items, "square"))
 
 
 def _group(parts, cond):

@@ -902,12 +902,19 @@ def with_shift(steps, dy):
     return list(steps[:at]) + [{"key": "_shift", "dy": float(dy)}] + list(steps[at:])
 
 
+def on_axis(steps, x_name):
+    """橫軸是第幾次讀數、時間的（方波）沒有「超導平台」「電流 0 附近」：那一步不做（v2.224.0；以前拿第一個讀數當 0，曲線頁的方波整條被移掉）。"""
+    if not (M.is_counter(x_name) or "time" in str(x_name).lower()):
+        return steps
+    return [s for s in steps if not (s["key"] == "offset" and str(s.get("how", "")).startswith("超導平台"))]
+
+
 def apply_curve(curve, steps, run_name="", amp=None, auto=None):
     """registry.Item.curve() 用：回傳處理過的 Curve（沒有步驟就原樣回傳）。
     run_name：實驗名稱（lock-in 的 Iac=…）；amp：這一筆手動填的激發振幅。"""
     if not steps:
         return curve
-    steps = lockin_steps(steps, curve.y.name, run_name, amp, auto)
+    steps = on_axis(lockin_steps(steps, curve.y.name, run_name, amp, auto), curve.x.name)
     if not steps:
         return curve
     xs, ux = M.si_scale(curve.x.values, curve.x.unit)

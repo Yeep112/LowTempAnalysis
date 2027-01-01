@@ -34,7 +34,7 @@ def find(x, y):
     a = b = i0
     for _ in range(4):
         out = np.abs(y - level) > tol
-        out = out & (np.convolve(out, np.ones(3), "same") >= 2)          # 單獨一個跳點不算離開
+        out = out & (np.convolve(out, np.ones(3))[1:-1] >= 2)          # 單獨一個跳點不算離開
         left, right = np.flatnonzero(out[:i0 + 1]), np.flatnonzero(out[i0:])
         a = int(left[-1]) + 1 if left.size else 0
         b = i0 + int(right[0]) - 1 if right.size else y.size - 1

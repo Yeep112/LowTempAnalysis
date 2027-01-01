@@ -1896,13 +1896,15 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ln, out = state["lines"][k], []
         u, w = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
         high = np.nanmax(w) if np.isfinite(w).any() else 0.0
-        for at, text in peaks.get(int(np.argmin(np.abs(X_axis - state["xs"][k]))), ()):
+        mine = peaks.get(int(np.argmin(np.abs(X_axis - state["xs"][k]))), ())
+        up = dict(rotation=90) if len(mine) > 2 else {}       # 好幾個 peak：字直著寫，不會疊在一起（v2.224.0）
+        for at, text in mine:
             j = int(np.nanargmin(np.abs(u - at)))
             near = w[max(j - 2, 0):j + 3]
             top = float(np.nanmax(near)) if np.isfinite(near).any() else 0.0
             tall = top > 0.75 * high                          # 最高的那根：字寫在旁邊，不要超出圖
-            out.append(ax_cut.annotate(text, (at, top), xytext=(9, -3) if tall else (0, 16), textcoords="offset points", ha="left" if tall else "center", va="top" if tall else "bottom",
-                                       fontsize=7.5, color=ln.get_color(), arrowprops=None if tall else dict(arrowstyle="-|>", lw=0.9, color=ln.get_color(), shrinkA=0, shrinkB=1), gid="nohover"))
+            out.append(ax_cut.annotate(text, (at, top), xytext=((4 if at < np.nanmean(u) else -4, 0) if up else (9, -3)) if tall else (0, 16), textcoords="offset points",
+                                       ha=("left" if at < np.nanmean(u) else "right") if tall and up else "left" if tall else "center", va="top" if tall else "bottom", fontsize=7.5, **up, color=ln.get_color(), arrowprops=None if tall else dict(arrowstyle="-|>", lw=0.9, color=ln.get_color(), shrinkA=0, shrinkB=1), gid="nohover"))
         state["tags"] = out
 
     def select(k):

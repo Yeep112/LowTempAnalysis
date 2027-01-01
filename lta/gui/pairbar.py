@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import tkinter as tk
 
+from ..analysis2d import _temps as TM
 from ..analysis2d import diode as D
 from ..analysis2d import ic_trace as T2
 from ..analysis2d._common import near_T
+from ..core import rounds as RD
 from . import theme as T
 from .widgets import Flow, Pill, Tooltip
 
@@ -21,7 +23,7 @@ BASE = 3                 # 前面固定三張，後面是「輔助」加畫的�
 
 def build(app, parent):
     bar = app._pair_bar = tk.Frame(parent, bg=T.CARD)                       # 兩列：選溫度、看哪一張（放不下各自換行）
-    bar.rows = [Flow(bar, bg=T.CARD, gap=T.px(5), pady=T.px(2)) for _k in range(2)]
+    bar.rows = [Flow(bar, bg=T.CARD, gap=T.px(5), pady=T.px(2)) for _k in range(3)]      # 溫度、排法、看哪張
     app._pair_sig = None
     return bar
 
@@ -50,12 +52,19 @@ def sets(app):
             other = [r for r in ids if one_side(app, (r,)) == {1: "I⁻", -1: "I⁺"}[next(iter(sides))]]
             if other:
                 ids = tuple(sorted({max(i.run_id for i in mine), *other}))
+        ids = _whole_scan(app, ids)
         n = len(set(ids) & picked)
         out.append((temp, ids, "on" if n == len(ids) else "half" if n else ""))
     for i in infos:
         if i.T_K is not None and not any(near_T(i.T_K, t) for t, _ids, _s in out):
             out.append((i.T_K, tuple(sorted(j.run_id for j in infos if j.T_K is not None and near_T(j.T_K, i.T_K))), "on"))
     return sorted(out, key=lambda q: q[0])
+
+
+def _whole_scan(app, ids):
+    """同一次量測存成好幾筆的（每個磁場輪流掃好幾條、走好幾趟；core/rounds）：一個溫度 = 那一次的每一筆，一起疊上去、平均。"""
+    got = RD.find(app.all_runs).get(ids[0])
+    return got.ids if got is not None and len(got.ids) > len(ids) and set(ids) <= set(got.ids) else ids
 
 
 def crossed(app, infos):
@@ -119,6 +128,34 @@ def _pick(app, ids):
         app.features.select(name)
 
 
+def turns(app, got=None):
+    """只看一個溫度，而且是同一次量測的好幾趟（選了兩趟以上）→ 那一次；不是 → None。"""
+    on = [ids for _t, ids, s in (sets(app) if got is None else got) if s]
+    picked = [i for i in app._selected_infos() if i.is_2d]
+    s = RD.find(app.all_runs).get(on[0][0]) if len(on) == 1 else None
+    return s if s is not None and {i.run_id for i in picked} <= set(s.ids) and len(picked) > 2 and not one_side(app, tuple(i.run_id for i in picked)) else None
+
+
+def arranged(app):
+    """JDE 頁現在好幾個溫度（同一次量測的好幾趟）怎麼排 → "rows"（一列一個）、"over"（疊在一起）、"avg"（好幾趟平均成一條）；只有一個溫度、一趟 → ""。"""
+    got = sets(app)
+    n = sum(s == "on" for _t, _i, s in got)
+    if n < 2 and turns(app, got) is not None:
+        way = app.current_param("jde_rows")
+        return "avg" if app.current_param("jde_avg") else {TM.WAYS[1]: "rows", TM.WAYS[2]: "over"}.get(way, "avg")
+    return "" if n < 2 else "rows" if TM.wanted(app.current_param("jde_rows"), n) else "over"
+
+
+def arrange(app, rows):
+    """排法：一列一個溫度／疊在一起；同一次量測的好幾趟：平均（"avg"）／一趟一列／疊在一起。"""
+    if rows == "avg" or turns(app) is not None:
+        app.set_params({"jde_rows": TM.WAYS[0 if rows == "avg" else 1 if rows else 2], **({} if rows == "avg" else {"jde_avg": False})})
+        app.status("好幾趟平均成一條；± 變小多少寫在文字結果" if rows == "avg" else "一趟一列：看得出哪一趟的溫度飄了" if rows else "每一趟一個顏色疊在一起：看得出哪一趟的溫度飄了", "ok")
+        return
+    app.set_params({"jde_rows": TM.WAYS[1] if rows else TM.WAYS[2]})
+    app.status("一個溫度一列：左邊 I⁺、|I⁻| 疊在一起（塗色 = 差多少），右邊 η，最下面是對溫度" if rows else "每個溫度一個顏色疊在一起；「看哪張」可以只看其中一張", "ok")
+
+
 def view(app):
     """前三張現在只看第幾張：編號；三張都看 → None；看其中兩張 → -1。後面加畫的不算（要看才會自己加）。"""
     from . import panels as PN
@@ -132,6 +169,8 @@ def only_view(app, a, hidden):
     """「看哪張」只看前三張的一張時，實際要藏哪幾張：自己按「輔助」加畫的（圖上標了 _lta_extra）要看得到，其他的都藏。
     看畫好的圖再決定，不記第幾張：加畫的會跟著溫度有幾個出現、不見（v2.189.0；以前記第幾張，換了選取會藏錯）。手動在「多張圖」打勾的照原樣。"""
     left = {0, 1, 2} - set(hidden)
+    if a is not None and a.name == D.NAME and getattr(app.fig, "_lta_rowed", False) and hidden and max(hidden) >= 7 and len(left) == 1:
+        return []                                                            # 一列一個溫度：「看哪張」是疊在一起那三張用的
     if a is None or a.name not in VIEWS or len(left) != 1 or max(hidden) < 7 or app.fig is None:
         return hidden
     from . import panels as PN
@@ -180,11 +219,11 @@ def _refresh(app):
             bar.pack_forget()
         app._pair_sig = None
         return
-    cur = view(app) if views else None
-    sig = (a.name, tuple(got), tuple(miss), cur, T.CARD, T.PX, T.ACCENTS["2D"]["main"])
+    cur, way = view(app) if views else None, arranged(app) if views else ""
+    sig = (a.name, tuple(got), tuple(miss), cur, way, T.CARD, T.PX, T.ACCENTS["2D"]["main"])
     if sig != app._pair_sig:
         app._pair_sig = sig
-        _fill(app, bar, got, views, cur, miss)
+        _fill(app, bar, got, views if way != "rows" else (), cur, miss, way)
     if not bar.winfo_manager():
         bar.pack(fill="x", pady=(T.px(2), T.px(4)), before=app.param_scroll)
         app._drop_first_hint()
@@ -201,11 +240,11 @@ def _chip(row, text, on, tip, cmd, half=False):
     return lab
 
 
-def _fill(app, bar, got, views, cur, miss=()):
+def _fill(app, bar, got, views, cur, miss=(), way=""):
     for row in bar.rows:
         row.clear()
         row.pack_forget()
-    app._pair_chips, app._pair_views = {}, {}
+    app._pair_chips, app._pair_views, app._pair_ways = {}, {}, {}
 
     def head(row, text, tip):
         row.pack(fill="x")
@@ -215,7 +254,8 @@ def _fill(app, bar, got, views, cur, miss=()):
     if len(got) + len(miss) > 1:
         head(bar.rows[0], "溫度", "一個溫度 = 正、負電流兩張（軟體自己配：同一組接點、同一段磁場）。點一下疊上去，再點一下拿掉")
         for temp, ids, state in got:
-            runs, half_ = "/".join(map(str, ids)), one_side(app, ids)
+            runs, half_ = "/".join(map(str, ids)) if len(ids) < 4 else f"{ids[0]}–{ids[-1]}（{len(ids)} 筆）", one_side(app, ids)
+            want = "只選了其中幾筆，點一下整次都選" if len(ids) > 2 else "只選了一張，點一下補上另一張"
             both_T = sorted({i.T_K for i in app._selected_infos() if i.run_id in ids and i.T_K is not None})
             if state == "on" and len(ids) == 2 and len(both_T) == 2 and not near_T(*both_T):      # 溫度標示不同、自己配成一對的
                 app._pair_chips[ids] = _chip(bar.rows[0], f"✓ {both_T[0]:.3g}／{both_T[1]:.3g} K　{runs}", True, f"run {runs}：標的溫度不一樣，是你按「溫度不同也配成一對」配的。\n點一下拿掉",
@@ -227,7 +267,7 @@ def _fill(app, bar, got, views, cur, miss=()):
                                                    lambda t=temp, i=ids: toggle(app, t, i, "on"), half=True)
                 continue
             app._pair_chips[ids] = _chip(bar.rows[0], f"{'✓' if state == 'on' else '＋'} {temp:.3g} K　{runs}", state == "on",
-                                         f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else "只選了一張，點一下補上另一張" if state else "點一下疊上去"),
+                                         f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else want if state else "點一下疊上去"),
                                          lambda t=temp, i=ids, s=state: toggle(app, t, i, s), half=state == "half")
         for temp, run, side, busy in miss:                                   # 灰的：點了不會疊，只說缺哪一張
             if busy is None and any(near_T(temp, t) for t, _i, _s in got):    # 上面已經有這個溫度（選了的那一張）
@@ -238,11 +278,20 @@ def _fill(app, bar, got, views, cur, miss=()):
             lab.configure(fg=T.MUTED)
             app._pair_chips["lack", run] = lab
         if len(got) > 1:
-            for key, text, way, say in (("prev", "◀", -1, "上一個"), ("next", "▶", 1, "下一個")):
-                app._pair_chips[key] = _chip(bar.rows[0], text, False, f"一次只看一個溫度：換成{say}", lambda w=way: step(app, w))
+            for key, text, back, say in (("prev", "◀", -1, "上一個"), ("next", "▶", 1, "下一個")):
+                app._pair_chips[key] = _chip(bar.rows[0], text, False, f"一次只看一個溫度：換成{say}", lambda w=back: step(app, w))
         if any(s != "on" for _t, _i, s in got):
             app._pair_chips["all"] = _chip(bar.rows[0], "全部疊上來", False, f"{len(got)} 個溫度都疊上來", lambda: pick_all(app))
+    if way:
+        once = sum(s == "on" for _t, _i, s in got) < 2                       # 一個溫度、同一次量測的好幾趟
+        head(bar.rows[1], "排法", "同一次量測的好幾趟怎麼放。看 I_c 的形狀：平均；看哪一趟的溫度飄了：一趟一列、疊在一起" if once
+             else "好幾個溫度怎麼放。判斷有沒有二極體效應、到幾 K 消失：一列一個溫度；比 ΔI 的形狀：疊在一起")
+        for key, text, say in ((("avg", "好幾趟平均", "每一趟各自描出 Ic 再平均，± 會變小；狀態不一樣的那一趟不平均進去，文字結果會寫"),
+                                ("rows", "一趟一列", "每一趟自己一列：左邊 I⁺ 和 |I⁻|，右邊 η"), ("over", "疊在一起", "每一趟一個顏色，疊在同一張")) if once else
+                               (("rows", "一列一個溫度", "每一列：左邊 I⁺ 和 |I⁻| 疊在一起、塗色 = 差多少，右邊 η（灰色裡面 = 分不出來），最下面是 η、ΔI 對溫度"),
+                                ("over", "疊在一起", "每個溫度一個顏色，I⁺／I⁻、ΔI、I⁺ + I⁻ 各一張"))):
+            app._pair_ways[key] = _chip(bar.rows[1], text, key == way, say, lambda k=key: arrange(app, k if k == "avg" else k == "rows"))
     if views:
-        head(bar.rows[1], "看哪張", "只看其中一張圖；和圖上方「多張圖」的打勾一樣")
+        head(bar.rows[2], "看哪張", "只看其中一張圖；和圖上方「多張圖」的打勾一樣")
         for text, k in views:
-            app._pair_views[k] = _chip(bar.rows[1], text, k == cur, "三張都畫" if k is None else f"只畫 {text} 那一張" + ("：每個溫度一條" if len(got) > 1 else ""), lambda j=k: show_only(app, j))
+            app._pair_views[k] = _chip(bar.rows[2], text, k == cur, "三張都畫" if k is None else f"只畫 {text} 那一張" + ("：每個溫度一條" if len(got) > 1 else ""), lambda j=k: show_only(app, j))

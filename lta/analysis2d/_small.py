@@ -66,7 +66,7 @@ def _first(rows, main, step, gone=None):
 def _steady(on, few=SS.FEW):
     """單獨一兩個磁場的不算：前後三個磁場一半以上也是、連續（中間最多缺兩個）至少 few 個才留。"""
     on = np.asarray(on, bool)
-    c = np.convolve(on, np.ones(2 * SS.NEAR + 1), "same")
+    c = np.convolve(on, np.ones(2 * SS.NEAR + 1))[SS.NEAR:SS.NEAR + len(on)]      # 不用 "same"：磁場比這一段還少（剛開始量）的時候長度會不對（v2.224.0：以前才三個磁場就出錯）
     keep = on & (c >= SS.NEAR + 1)
     i, out = np.flatnonzero(keep), np.zeros(len(on), bool)
     for g in np.split(i, np.flatnonzero(np.diff(i) > SS.NEAR) + 1) if len(i) else ():
@@ -508,9 +508,10 @@ FEW_FIELDS = 6
 def on_map(it, v):
     """「看圖」那兩頁的「＋ 加畫：Ic 的線」：第一個、第二個 Ic → ([(磁場, 電流, 第幾個)…]（畫面上的單位）, {第幾條掃描: [(電流, 字)…]}, 幾行字)。
     描法和「描出隨磁場變的 Ic」的預設一樣；不是給電流量電壓的磁場掃描 → ([], {}, [])。"""
+    from ..core.evenout import grained
     from ..core.registry import sharp
     from .ic_trace import item_parts
-    m = sharp(it).map2d()
+    m = grained(sharp(it)).map2d()                                         # 只細量 Ic 附近的：補的點不要被當成先跳的小台階（和描線那一頁一樣；v2.224.0）
     if m.mode != "current_bias" or m.fast.unit != "A" or m.slow.unit != "T":
         return [], {}, []
     fs, unit = v.f_scale or 1.0, v.f_label.partition(" (")[2].rstrip(")")
@@ -527,4 +528,60 @@ def on_map(it, v):
             for j in np.flatnonzero(np.isfinite(y)):
                 name = "Ic" if not q["two"][j] or not shown(q) else SHORT[k]
                 tags.setdefault(int(q["idx"][j]), []).append((float(y[j]), f"{name} {y[j]:.4g} {unit}".replace("-", "−")))
-    return lines, tags, words(parts, fs, unit, ss, bu, brief=True) or ["Ic 的線：只有一種 Ic（主要跳上去之前沒有看到先跳的小台階）"]
+    more, say = others(m, lines, fs, unit)
+    for y, nth in more:
+        lines.append((S, y, 3 + nth))                                      # 正、負兩邊的第幾個用同一個顏色
+        for j in np.flatnonzero(np.isfinite(y)):
+            tags.setdefault(int(j), []).append((float(y[j]), f"{y[j]:.4g} {unit}".replace("-", "−")))
+    return lines, tags, say + (words(parts, fs, unit, ss, bu, brief=True) or ["Ic 的線：只有一種 Ic（主要跳上去之前沒有看到先跳的小台階）"])
+
+
+def others(m, lines, fs, unit):
+    """Ic 以外的每一個 peak（v2.224.0，`core/peaks`）→ ([(每一條掃描的電流, 這一邊的第幾個)…]（畫面上的單位）, 幾行字：一共幾個、各在哪裡、隨磁場動多少)。"""
+    from ..core import peaks as PK
+    from .ic_trace import is_slope
+    out, say = [], []
+    for side, found in PK.of_map(m, slope=is_slope(m)).items():
+        mine = [(x, y, k) for x, y, k in lines if np.nanmedian(np.sign(y)) == side]
+        names = []                                                           # [哪一條 Ic（不是 = ""）, 最小, 最大, 一格多寬, 看得到的磁場幾成]
+        for t in found:
+            at, name = side * t["at"] / fs, ""
+            for x, y, k in mine:                                            # 和描出來的 Ic 是同一條：不重畫
+                y = at_rows(m, x, y)
+                both = np.isfinite(y) & np.isfinite(at)
+                if both.sum() >= 3 and np.nanmedian(np.abs(y - at)[both]) < max(0.04 * np.nanmedian(np.abs(at)), 1.6 * np.nanmedian(t["wide"]) / fs):
+                    name = SHORT[k] if len(mine) > 1 else "Ic"
+            lo, hi, one, seen = np.nanmin(np.abs(at)), np.nanmax(np.abs(at)), np.nanmedian(t["wide"]) / fs, np.isfinite(at).mean()
+            same = next((n for n in names if name and n[0] == name), None)
+            if same is not None:                                             # 干涉紋：Ic 變很小的磁場斷開，一瓣一瓣的還是同一條
+                same[1:] = [min(same[1], lo), max(same[2], hi), max(same[3], one), same[4] + seen]
+                continue
+            if not name:
+                out.append((at, len([n for n in names if not n[0]])))
+            names.append([name, lo, hi, one, seen])
+        if not names:
+            continue
+        names.sort(key=lambda n: n[1] + n[2])
+        move = [hi - lo > max(2.2 * one, 0.03 * 0.5 * (lo + hi)) for _n, lo, hi, one, _s in names]
+        which = ("" if move[0] else "幾乎不") + "隨磁場動" if len(move) == 1 else "都隨磁場動" if all(move) else "都幾乎不隨磁場動" if not any(move) else f"隨磁場動的是第 {'、'.join(str(k + 1) for k, q in enumerate(move) if q)} 個"
+        sign = "" if side > 0 else "−"
+        some = f"有 {len(names)} 個" if any(n[0] for n in names) or not mine else f"除了 Ic，還有 {len(names)} 個"
+        say.append(f"{'I > 0' if side > 0 else 'I < 0'} {some} peak：" + "、".join(
+            (f"{sign}{lo:.3g} ~ {sign}{hi:.3g}" if f"{lo:.3g}" != f"{hi:.3g}" else f"{sign}{lo:.3g}") + (f"（{'，'.join(x for x in (name, f'{100 * seen:.0f} % 的磁場看得到' if seen < 0.9 and not name else '') if x)}）" if name or seen < 0.9 else "")
+            for name, lo, hi, _one, seen in names) + f" {unit}；{which}")
+    return out, say
+
+
+def at_rows(m, x, y):
+    """一條線 (磁場, 電流) → 每一條掃描的電流；那條沒有 → NaN。"""
+    with np.errstate(all="ignore"):
+        B = np.nanmedian(np.asarray(m.slow.values, float), axis=1)
+    out = np.full(len(B), np.nan)
+    if len(x) == len(B):
+        return np.asarray(y, float)
+    scale = np.nanmax(np.abs(x)) / max(np.nanmax(np.abs(B)), 1e-300)
+    u = 10.0 ** np.round(np.log10(scale)) if np.isfinite(scale) and scale > 0 else 1.0      # 畫面上的單位（mT）
+    for a, b in zip(x, y):
+        j = int(np.nanargmin(np.abs(B * u - a)))
+        out[j] = b
+    return out

@@ -134,7 +134,7 @@ def listed(infos, far=40):
     from . import sides as SD
     key = None
     if len(infos) >= 50:                                                      # 整份清單：一張圖會問十幾次，沒有變就不用再看
-        key = (id(infos), len(infos), sum(i.ranges is not None for i in infos), sum(i.n_points or 0 for i in infos), hash(tuple(i.exp_name for i in infos)), tuple(sorted(SD.FIX["join"])), len(OFFS))
+        key = (id(infos), len(infos), sum(i.ranges is not None for i in infos), sum(getattr(i, "n_points", 0) or 0 for i in infos), hash(tuple(i.exp_name for i in infos)), tuple(sorted(SD.FIX["join"])), len(OFFS))
         if _LAST.get("key") == key:
             return _LAST["got"]
         _LAST.clear()

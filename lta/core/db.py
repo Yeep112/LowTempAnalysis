@@ -280,8 +280,9 @@ class Dataset:
         y = measured if measured in self.data else (self.dependents[0] if self.dependents else None)
         if y is None:
             raise KeyError(f"Run {self.run_id}: 找不到量測值")
-        return Curve(Axis(x, self.units.get(x, ""), clean_zero(self.data[x].copy())),
-                     Axis(y, self.units.get(y, ""), self.data[y].copy()),
+        data = self.data if not self.dependents or y == self.dependents[0] else self.tables.get(y, self.data)      # v2.224.0：分開存的第二個量測值在它自己那幾列（以前整條是空的）
+        return Curve(Axis(x, self.units.get(x, ""), clean_zero(data[x].copy())),
+                     Axis(y, self.units.get(y, ""), data[y].copy()),
                      detect_mode(self.units.get(x, ""), self.units.get(y, ""), x))
 
     def map2d(self, measured: str | None = None) -> Map2D:
@@ -541,8 +542,8 @@ class QDB:
                 new.add(rid)
             elif was.n_points == r.n_points and was.guid == r.guid and was.chan_sig == r.chan_sig:
                 r.ranges = was.ranges
-                if (was.duration_s == was.duration_s) != (r.duration_s == r.duration_s) or was.exp_name != r.exp_name:
-                    changed.add(rid)                 # 剛量完（點數一樣）、名稱改了
+                if (was.duration_s == was.duration_s) != (r.duration_s == r.duration_s) or was.exp_name != r.exp_name or was.start != r.start:
+                    changed.add(rid)                 # 剛量完（點數一樣）、名稱改了、剛開始（登記的時候還沒有開始時間；v2.224.0）
                 elif not full:
                     r = was                          # 還沒量完、但是沒有新的點：沿用同一個物件
             else:

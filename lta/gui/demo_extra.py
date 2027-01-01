@@ -100,4 +100,9 @@ def add_all(add, rng):
                 v = s * 180.0 * np.sqrt(np.maximum(i ** 2 - 0.3e-6 ** 2, 0)) * hot + rng.normal(0, 1e-6, i.size)
                 out["jde"].append(add("IV", f"IV_{CONTACTS}, demo, T_0.05K, By_{b}mT, {tail}", [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])],
                                       ["appl_current", "meas_voltage_K2"], np.column_stack([s * i, v])))
+    # 同一個接面：沿著磁場走，每個磁場 +I、−I 輪流量的 Ic（v2.224.0，方波 notebook 的 DO = 8）；±1 mT 差最多，和上面那幾筆對得起來
+    B = np.linspace(-3, 3, 31)
+    odd = 0.2e-6 * B * np.exp(0.5 * (1 - B * B))
+    out["scan"] = [add("Ic_B", f"Ic_B_{CONTACTS}, demo, T_0.05K", [("y_field", "T", []), ("Ic_plus", "A", ["y_field"]), ("Ic_minus", "A", ["y_field"])], ["y_field", "Ic_plus", "Ic_minus"],
+                       np.column_stack([1e-3 * B, 0.7e-6 + odd + rng.normal(0, 5e-9, 31), 0.7e-6 - odd + rng.normal(0, 5e-9, 31)]))]
     return out

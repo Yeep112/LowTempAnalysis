@@ -370,7 +370,9 @@ def report(app, its):
             c = it.raw_curve()
         except Exception:
             continue
-        rows.append((it, c, PT.find(c.x.values, c.y.values) if auto else None, man))
+        mine = auto and bool(PL.on_axis([{"key": "offset", "how": PL.PLATEAU}], c.x.name))      # 方波（橫軸是第幾次讀數）不對齊
+        if mine or man:
+            rows.append((it, c, PT.find(c.x.values, c.y.values) if mine else None, man))
     if not rows:
         return ""
     vals = [abs(r[2]["level"]) for r in rows if r[2]] + [abs(r[3]) for r in rows]

@@ -826,6 +826,8 @@ class DbMixin:
         SH.show(self, st)                                    # 每張磁場圖的偏移（v2.185.0）
         if ids:
             self._update_range_cells(ids)
+            if not left:
+                self._set_rail.fill()                        # 範圍讀完了才知道哪幾趟是同一次（v2.224.0）
         if not left:
             SH.queue(self)
         if not left and self.status_var.get().endswith("背景載入中…"):
@@ -1008,6 +1010,9 @@ class DbMixin:
         self._bg_known()
         if new or gone or say or not self._refresh_rows(changed):
             self._fill_tree()
+        elif changed:                                        # 開始的時間晚一點才寫進資料庫的、多了幾點的：左邊的日期、括號跟著改（v2.224.0：以前日期一直是「—」）
+            self._day_rail.fill()
+            self._set_rail.fill()
         if new and self.snap_col():                    # 新的 run：清單的「ⓘ 儀器設定」欄也讀一下
             self._load_snap_col()
         if new:

@@ -3,6 +3,7 @@
 B₀ 平移相關的參數只對磁場資料顯示（P(..., conditions=("field",))）。"""
 import numpy as np
 
+from ..core import bothsides as BH
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (cmap_param, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
@@ -23,8 +24,9 @@ COMMON = [
     P("cut", "顯示切線面板", True, section="右邊的切線"),
     P("aux_b0line", "在 B₀ 畫虛線（平移後在 0；只掃一邊時畫建議的 B₀）", False, conditions=("field",), section=B0_SECTION, aux=True, shared=True,
       active=lambda p: p.get("shift") or str(p.get("x0", "")).strip(), needs="有平移（勾 B₀ 或填 X 軸平移）"),
-    P("aux_ic", "加畫：Ic 的線（有兩種 Ic 就畫兩條）", False, conditions=("field",), section="右邊的切線", aux=True, shared=True,
+    P("aux_ic", "加畫：Ic 的線、每一個 peak", False, conditions=("field",), section="右邊的切線", aux=True, shared=True,
       tip="把軟體判讀到的 Ic 畫在色圖上，選取的那條切線也標出是幾 μA。青色 = 第一個（最先跳的，很小的峰也算）；藍色 = 第二個（主要跳上去的），前面先有小峰的磁場才有。"
+          "上面還有別的 peak（第二個、第三個…）也各畫一條，文字結果寫一共幾個、各在多少電流、隨不隨磁場動；只認一下子跳上去的，慢慢隆起的寬峰不算。"
           "很小的峰：前後三個磁場、一半以上在差不多的電流也有才算，只有自己有的是跳點"),
     P("cut_marks", "色圖上標出切線位置", True, active=lambda p: p.get("cut"), needs="勾「顯示切線面板」",
       section="右邊的切線"),
@@ -72,12 +74,16 @@ def _ic(it, v, p, swapped):
     return lines, None if swapped else tags, say
 
 
+MORE = ("#4ade80", "#e879f9", "#a3e635", "#fb923c")                  # 第三條以後
+
+
 def _ic_draw(fig, lines, swapped):
     from ._small import BLUE, tell
-    for x, y, k in lines if fig.axes else ():                              # 第一個 Ic（只有一種的時候就是它）、第二個 Ic
-        fig.axes[0].plot(*((y, x) if swapped else (x, y)), "-", color=BLUE if k == 2 else "#22d3ee", lw=1.7 if k == 2 else 1.4, gid="nohover", label="_nolegend_")
+    for x, y, k in lines if fig.axes else ():                              # 第一個 Ic（只有一種的時候就是它）、第二個 Ic、別的 peak（v2.224.0）
+        o = np.argsort(x, kind="stable") if k > 2 else slice(None)
+        fig.axes[0].plot(*((y[o], x[o]) if swapped else (x[o], y[o])), "-", color=MORE[k % len(MORE)] if k > 2 else BLUE if k == 2 else "#22d3ee", lw=1.7 if k == 2 else 1.4, gid="nohover", label="_nolegend_")
     if lines and fig.axes:
-        tell(fig.axes[0], lines, swapped)
+        tell(fig.axes[0], [w for w in lines if w[2] < 3], swapped)
 
 
 def _suggest(v):
@@ -98,8 +104,8 @@ def _trace_action(v):
     m = v.m
     if m.mode != "current_bias" or m.fast.unit != "A" or not is_field(m.slow.name, m.slow.unit):
         return []
-    from .ic_trace import open_pair
-    return [("描出 Ic，正負疊在一起", open_pair)]
+    from .ic_trace import TURNS, open_pair, open_turns
+    return [(TURNS, open_turns), ("描出 Ic，正負疊在一起", open_pair)]
 
 
 def _sym_ylim(fig, p, swapped=False):
@@ -119,11 +125,11 @@ def _zero_cut(v, swapped):
         return False
 
 
-@analysis("2D", "色圖（量測值）+ 點擊切線", group=GROUP, icon="▦", order=10, multi=False,
+@analysis("2D", "色圖（量測值）+ 點擊切線", group=GROUP, icon="▦", order=10, multi=False, halves=True,
           params=[cmap_param("magma"), *COMMON, side_param()],
-          help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
+          help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。0→+I、0→−I 兩筆一起選會拼成一張。")
 def value_map(fig, items, p):
-    it = items[0]
+    it = BH.one(items)
     v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")), p, it.info.exp_name)
     show, side_text, side_act = side_of(p, it, v)
     S, F, Z, sl, fl, sw = _swap(p, v.S, v.F, side_mask(v.F, v.Z, show), v.s_label, v.f_label)
@@ -140,10 +146,9 @@ def value_map(fig, items, p):
     _sym_ylim(fig, p, sw)
     if fig.axes:
         side_lim(fig.axes[0], show, sw)
-    text = f"run {it.run_id}  {it.info.mode_short}：{grid_line(v.S, v.F, v.s_label, v.f_label)}\n{v.note}"
+    text = "\n".join([f"run {it.run_id}  {it.info.mode_short}：{grid_line(v.S, v.F, v.s_label, v.f_label)}", *ic_say, v.note])
     if side_text:
         text += "\n" + side_text
-    text = "\n".join([text, *ic_say])
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
                   curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=side_act + shift_actions(v) + _trace_action(v),
                   section_status=b0_status(v))
@@ -182,7 +187,7 @@ def grid_line(S, F, s_label, f_label):
 
 
 def _deriv_map(fig, items, p, axis, order):
-    it = items[0]
+    it = BH.one(items)
     v = load_view(it, p.get("shift", False), p.get("b0_thr", 0), p.get("x0"), bg=bg_on(p),
                   cross=p.get("cross_pct"))
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0), axis, order)
@@ -217,14 +222,14 @@ def _deriv_map(fig, items, p, axis, order):
         if under is not None and under.any() else ""
     if s3:
         low += f"\n色階下限 = 雜訊的 3σ（{s3:.3g} {dlabel.rsplit('[', 1)[-1].split(']')[0]}），比這個小的都塗成最低的顏色；要看全部：色階範圍選「{RANGES[1]}」"
-    note = "\n".join(x for x in (side_text, grid, v.note, gnote, low, *ic_say) if x)
+    note = "\n".join(x for x in (*ic_say, side_text, grid, v.note, gnote, low) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
                   hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=side_act + shift_actions(v) + _trace_action(v),
                   section_status=b0_status(v))
 
 
-@analysis("2D", "色圖（微分 dZ/dF）+ 點擊切線", group=GROUP, icon="∂", order=20, multi=False,
+@analysis("2D", "色圖（微分 dZ/dF）+ 點擊切線", group=GROUP, icon="∂", order=20, multi=False, halves=True,
           titles={"4": "色圖（微分 dV/dI · d²V/dI²）+ 點擊切線", "2": "色圖（微分 dI/dV · d²I/dV²）+ 點擊切線"},
           params=[cmap_param("hot"), *COMMON,
                   P("d_axis", "微分方向", D_AXES[0], D_AXES, renamed=D_AXES_OLD,
@@ -233,7 +238,7 @@ def _deriv_map(fig, items, p, axis, order):
                   P("d_order", "微分次數", D_ORDERS[0], D_ORDERS,
                     tip="二次微分（d²V/dI²、d²I/dV²）讓台階、轉折變成尖峰，比較好用肉眼找；雜訊會放大，建議搭配平滑"),
                   *DERIV_TAIL],
-          help="沿快軸微分：4 點（給 I 量 V）是 dV/dI、2 點（給 V 量 I）是 dI/dV；可選二次微分或沿慢軸。左鍵點色圖加切線。")
+          help="沿快軸微分：4 點（給 I 量 V）是 dV/dI、2 點（給 V 量 I）是 dI/dV；可選二次微分或沿慢軸。左鍵點色圖加切線。0→+I、0→−I 兩筆一起選會拼成一張。")
 def derivative_map(fig, items, p):
     return _deriv_map(fig, items, p, p.get("d_axis", D_AXES[0]), p.get("d_order", D_ORDERS[0]))
 

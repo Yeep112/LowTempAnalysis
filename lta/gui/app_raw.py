@@ -73,6 +73,12 @@ class RawMixin:
         from ..core import logorder as LOGO
         steps = self.steps_now()
         steps = LOGO.keep(steps, LOGO.skipped(a, steps, p))     # v2.160.0：這個功能沒有做的（log、微分…）→ 標題後面也不寫
+        try:
+            axes = {str(i.setpoints[0]) for i in ([it.info for it in items] if items is not None else self._selected_infos()) if len(i.setpoints or []) == 1}
+        except (AttributeError, TypeError, KeyError):          # KeyError：剛換資料庫，清單上選的還是上一個的
+            axes = set()
+        if axes and all(not PL.on_axis([{"key": "offset", "how": PL.PLATEAU}], x) for x in axes):      # 都是方波：沒有對齊平台（v2.224.0）
+            steps = PL.on_axis(steps, next(iter(axes)))
         tags = PL.short_tags(steps) + [t for t in RG.proc_tags(a, p)]
         try:
             ids = [it.run_id for it in items] if items is not None else [r.run_id for r in self._selected_infos()]

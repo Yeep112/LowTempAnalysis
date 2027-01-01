@@ -89,6 +89,70 @@ def creeps(up, noise, rows, at, k=6.0):
     return float(np.median(got)) < 0.5 if len(got) >= 3 else True
 
 
+def own_jump(W, up, noise, g, k=6.0):
+    """每個磁場自己那一條 IV 就看得出「真的一下子跳上去」的地方，兩種圖要直接用它（v2.224.0）：
+      creep：靠近 T_c，還沒跳之前電壓就先慢慢長出來（不是跳）。那個起點會隨磁場動，以前被當成 Ic（或先跳的第一個 Ic），真的那一跳反而被當成不隨磁場動的引線，線就上下換來換去；
+      cut：跳上去再多量幾點就停的掃法（notebook 的 FAST、DO = 8）。上面什麼都沒有，Ic 又不太隨磁場變的話，以前整條當成引線、空著。
+    → dict(rows = 哪幾個磁場用這個, at = 在哪裡跳（跳之前的最後一點）, start = 從多少電流開始慢慢長（沒有 = NaN）, pre = 跳之前多少電壓, kind)；不是這兩種 → None。
+
+    怎麼確定那一跳是接面自己的、不是 bulk：大部分的磁場在它後面還有更大的一跳，或量到那裡就停了；而且跳之前的電壓很小、往回延伸不會經過原點
+    （接面已經跳上去的是 V ≈ R_N·I，往回延伸會經過原點）。中間有一格就跳上去的小台階的磁場不動（那是真的先跳一步）。"""
+    n, m = up.shape
+    if not noise > 0 or n < 5 or m < 24:
+        return None
+    step, r, j = float(np.median(np.diff(g))), np.arange(n), np.arange(m)
+    seen = np.isfinite(W)
+    last = np.where(seen.any(axis=1), m - 1 - np.argmax(seen[:, ::-1], axis=1), 0)
+    up = np.where(j > last[:, None], up[r, last][:, None], up)               # 後面沒有量的：停在最後一點，不是掉回 0
+    two = np.zeros_like(up)
+    two[:, :-2] = up[:, 2:] - up[:, :-2]                                     # 兩格裡面跳多少
+    after = np.median(np.stack([np.pad(up, ((0, 0), (0, 5)), mode="edge")[:, x:x + m] for x in (2, 3, 4)]), axis=0)
+    d1 = np.abs(np.diff(up, axis=1))
+    calm, then = (np.median(np.lib.stride_tricks.sliding_window_view(np.pad(d1, ((0, 0), pad), mode="edge"), 8, axis=1)[:, :m], axis=2) for pad in ((8, 1), (0, 11)))      # 前面 8 格、後面 8 格，一格變多少
+    then = np.pad(then[:, 3:], ((0, 0), (0, 3)), mode="edge")[:, :m]          # 跳完之後的那一段才算
+    hit = (two > 0.5 * after) & (two > np.maximum(15 * noise, 6 * calm)) & (two > 4 * then) & (j >= 4)      # 後面也一樣陡的是斜率變了，不是跳
+    at = np.where(hit.any(axis=1), np.argmax(hit, axis=1), -1)
+    near = np.minimum(at + 1, m - 1)                                         # 跳的那一格可能在兩格的後半：移到跳之前的最後一點
+    at = np.where((at >= 0) & (up[r, near] - up[r, np.maximum(at, 0)] < 0.3 * two[r, np.maximum(at, 0)]), near, at)
+    has = at >= 0
+    if has.sum() < 0.7 * n:
+        return None
+    i = np.flatnonzero(has)
+    x = g[at[i]]
+    h = np.maximum(two[i, np.maximum(at[i] - 1, 0)], two[i, at[i]])
+    far = j > at[i][:, None] + 4
+    bigger = np.where(far & (g > 1.15 * x[:, None]), two[i], 0.0).max(axis=1) > h
+    stop = g[last[i]] < np.maximum(1.35 * x, x + 10 * step)
+    cut = np.zeros(n, bool)
+    cut[i] = stop & (last[i] < m - 1)                                        # 後面還有格子可是沒有量：自己停下來的
+    above = np.zeros(n, bool)
+    above[i] = bigger | stop
+    if above.mean() < 0.6 or np.median(np.abs(np.diff(x))) > max(4 * step, 0.08 * float(np.median(x))):
+        return None
+    on = live(up, noise, k)
+    start = np.where(on.any(axis=1), np.argmax(on, axis=1), m)
+    early = has & (start < at - 3) & (g[np.minimum(start, m - 1)] < 0.94 * g[np.maximum(at, 0)])
+    at_, pre = np.maximum(at, 0), np.array([float(np.median(up[q, max(at[q] - 2, 0):max(at[q], 0) + 1])) for q in r])
+    jump = np.array([float(np.median(up[q, min(at[q] + 2, m - 1):at[q] + 5])) if has[q] else np.nan for q in r])
+    slope = np.array([np.polyfit(g[max(at[q] - 6, 0):at[q] + 1], up[q, max(at[q] - 6, 0):at[q] + 1], 1)[0] if early[q] else np.nan for q in r])
+    with np.errstate(all="ignore"):
+        enough = 0.35 if np.percentile(x, 5) < 0.7 * np.median(x) else 0.15      # 有的磁場小很多：少數幾個「先有電壓」的多半是 Ic 比較小、已經跳上去的
+        slow = early.sum() >= max(4, enough * n) and above[early].mean() >= 0.8 and np.nanmedian((pre / jump)[early]) <= 0.4 and np.nanmedian((pre / np.maximum(slope * g[at_], 1e-15))[early]) <= 0.45
+    if early.sum() >= max(4, 0.15 * n) and not slow or not slow and cut.mean() < 0.7:      # 跳之前已經有電阻、又不像慢慢長出來的：接面可能早就跳了，照平常的找法
+        return None
+    rows = has.copy()
+    for q in np.flatnonzero(early):                                          # 中間真的有一格跳上去的小台階：真的先跳一步，這個磁場照平常的
+        d = np.abs(np.diff(W[q, :at[q] + 1]))
+        if not np.isfinite(d).all() or len(d) < 13:
+            continue
+        side = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(d, 7, mode="edge"), 5), axis=1)      # 前面 5 格、後面 5 格（隔一格）平常一格變多少
+        calm_ = np.maximum(side[:len(d)], side[9:9 + len(d)])
+        rows[q] = not (d - calm_ > np.maximum(10 * noise, 3 * calm_))[1:-2].any()      # 斜率變了（後面也一樣陡）不是跳
+    if rows.sum() < 0.6 * n:
+        return None
+    return dict(rows=rows, at=np.where(rows, g[at_], np.nan), start=np.where(rows & early, g[np.minimum(start, m - 1)], np.nan), pre=np.where(rows & early, pre, np.nan), kind="creep" if slow else "cut")
+
+
 def own_top(score, up, noise, g, ga, lo, hi, high=2.0, share=0.35):
     """電流 lo ~ hi 那條「大部分磁場都一樣」的線，是接面自己的 Ic 停在那裡（圓頂的頂很平、磁場只掃到一邊），不是 bulk → True（v2.208.0）。
     分法：bulk 的線在「更小的電流就已經整個跳上去」的磁場也看得到（第二次轉變）；接面自己的，Ic 比較小的磁場到了那個電流什麼都沒有。

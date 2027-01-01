@@ -20,6 +20,7 @@ from . import _reading as RE
 
 COVER, GRID = 0.9, 1.35        # 範圍重疊幾成以上、格子差幾倍以內才算同樣的掃描
 T68 = {1: 1.84, 2: 1.32, 3: 1.20, 4: 1.14, 5: 1.11}      # 幾個自由度的 t 分布：蓋住 68 % 要放大幾倍
+ENOUGH = 8                     # 兩張都描得到的磁場要幾個以上才平均
 WHY = {"描不到": "描不到線", "差太多": "整條差太多，兩次的狀態不一樣", "移了": "整條線左右移了，兩次的磁場零點不一樣（剩磁）", "跳點": "跳的地方對不上，兩次走的狀態不一樣；平均會把跳點抹平",
        "中間重新降溫過": "中間重新降溫過，卡住的磁通不一樣",
        "正負不同": "正、負電流移的不一樣多：不是磁鐵的零點變了，是正負的不對稱變了，對齊會把它藏起來"}
@@ -70,7 +71,7 @@ def alike(a, b, line, shift):
     y, z = line(a), differ(a["B"], None, b["B"], line(b))
     ok = np.isfinite(z - y)
     d = (z - y)[ok][np.argsort(a["B"][ok], kind="stable")]
-    if len(d) < 8:
+    if len(d) < ENOUGH:
         return "描不到"
     step = float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))
     lo, hi = max(a["B"].min(), b["B"].min()), min(a["B"].max(), b["B"].max())
@@ -178,7 +179,7 @@ def average(qs, reading):
             odd = np.where(np.isfinite(Y), np.nan_to_num(away), -1.0).argmax(axis=0)
         far[kind] = (np.array([MG.origin(q)[r] for q, r in zip(qs, rows)])[odd, np.arange(len(a["B"]))], *(np.array([np.asarray(q.get(name, np.zeros(len(q["B"]), bool)))[r] for q, r in zip(qs, rows)])[odd, np.arange(len(a["B"]))] for name in ("row", "swap")))
         more, single = (np.mean([on(q, w[k]) for q, w in zip(qs, got)], axis=0) for k in (0, 1))
-        if all_.sum() < 8:                                                   # 這種描法幾乎描不到：沒有東西可以平均，用第一張的
+        if all_.sum() < ENOUGH:                                                   # 這種描法幾乎描不到：沒有東西可以平均，用第一張的
             out["raw_" + kind], out["more_" + kind], out["sure_" + kind] = np.full(len(a["B"]), np.nan), *got[0]
             continue
         off = np.median(Y[:, all_] - Y[:, all_].mean(axis=0), axis=1)        # 每一張整條高（低）多少：溫度、接觸飄
@@ -229,6 +230,13 @@ def fits(first, q, parts, line, same, up, shift, align):
     return q, why
 
 
+def _turns(a, b):
+    """兩份描線是不是同一次掃、輪流量的（core/onescan）。"""
+    from ..core import onescan as OS
+    i, j = (getattr(q.get("it"), "info", None) for q in (a, b))
+    return i is not None and j is not None and OS.together(i, j)
+
+
 def together(parts, line, same, up, apart, shift, reading, align=False, trace=None):
     """parts 裡同樣條件重掃的平均起來 → (新的 parts, [(平均的那一份, [(沒有平均的那一張, 為什麼)…])…])。沒有可以平均的 → 原本的 parts。
     align（v2.199.0）：只是整條移了的，對齊之後再平均。
@@ -238,7 +246,9 @@ def together(parts, line, same, up, apart, shift, reading, align=False, trace=No
     for g in groups(parts, same, up):
         use, bad = [g[0]], []
         for q in g[1:]:
-            c, why = (q, "中間重新降溫過") if apart(g[0]["run"], q["run"]) else fits(g[0], q, parts, line, same, up, shift, align)
+            turns = _turns(g[0], q)                                          # 同一次掃、每個磁場輪流量的：一定是同一個狀態，不用比對（v2.224.0）；差很多的那幾個磁場算進 ± 裡
+            c, why = (q, "太少" if len(g[0]["B"]) < ENOUGH else "" if alike(g[0], q, line, shift) != "描不到" else "描不到") if turns else \
+                (q, "中間重新降溫過") if apart(g[0]["run"], q["run"]) else fits(g[0], q, parts, line, same, up, shift, align)
             if why in ("差太多", "跳點") and lift is not None and not alike(g[0], c, PO.main_line, shift) and PO.only_hidden(g[0], c, lambda a, b: alike(a, b, line, shift)):
                 a_, b_ = lift([g[0], c])
                 why = why if a_ is g[0] or alike(a_, b_, line, shift) else ""
@@ -323,5 +333,7 @@ def words(log, line_kind, cur, ss=1.0, bu=""):
         if found:                                                            # 很小的先跳那一步（`_pooled.py`，v2.213.0）
             out.append(f"  先跳的那一小步單獨一張看不到：有 {found} 個磁場是 {len(q['each'])} 張的電壓先平均才找到的（主要那一跳照舊各自找再平均）")
         out += slid_words(q.get("slid") or [], q["runs"][0], ss, bu) if "runs" in q else []
-        out += [f"⚠ {side} run {b['run']} 沒有和 run {q['run']} 平均：{WHY[why]}" for b, why in bad]
+        out += [f"⚠ {side} run {b['run']} 沒有和 run {q['run']} 平均：{WHY[why]}" for b, why in bad if why != "太少"]
+    if any(why == "太少" for _q, bad in log for _b, why in bad):
+        out.append(f"才量了 {len(log[0][0]['B'])} 個磁場，先不平均；{ENOUGH} 個以上就會平均成一條")
     return out

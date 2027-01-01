@@ -70,7 +70,7 @@ def _runs(db):
 
 # 有些功能要特定的資料：名稱開頭是這個的那幾筆先試（v2.129.0；以前 TLM 的示意圖拿到一般 IV，畫出「至少要 2 個不同間距」）
 WANT = {"TLM": "VI_I_(37|38|13|11),", "霍爾": "Rxy_", "降溫曲線": "R_vs_T", "Landau": "Rxx_BG", "lock-in": r"IV_.*lockin_",
-        "跨 run": "IV_vs_By", "上下掃": "Transfer", "輪流切換": "IV_switch_"}
+        "跨 run": "IV_vs_By", "上下掃": "Transfer", "輪流切換": "IV_switch_", "對磁場（每個磁場": "Ic_B_"}
 
 
 def _groups(db, a):

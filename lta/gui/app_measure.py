@@ -197,6 +197,7 @@ class MeasureMixin:
             top = tk.Toplevel(self.root)
             con = MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run,
                              on_telegram=self.open_telegram, on_notebooks=self.open_notebooks)
+            con.on_judge = self.measure_judge
             con.on_activity = self._measure_activity     # v2.115.0：動態島顯示量到第幾點
             return con
         view = getattr(self, "_measure_view", None)
@@ -211,9 +212,30 @@ class MeasureMixin:
         con = MG.Console(inner, mode=mode, info=info, start=start, on_open=self.measure_open_run,
                          on_telegram=self.open_telegram, on_notebooks=self.open_notebooks, actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
                                   ("↗ 另開視窗", self.measure_pop_out, "量測控制台改成另一個視窗（可以和分析頁並排）")])
+        con.on_judge = self.measure_judge
         con.on_activity = self._measure_activity         # v2.115.0：動態島顯示量到第幾點
         self.show_measure_view()
         return con
+
+    def measure_judge(self, T, label, done):
+        """「方波…」小視窗的「判斷去哪個磁場」（v2.224.0）：在分析頁現在開的資料庫找這個溫度、這個接點正負輪流量的 Ic(B)（沒有就用分開掃的兩張 2D，只能參考），判斷去哪裡量 → done(analysis2d/where 的結果)。T = None：最近量的那一對。"""
+        from ..core import jdeplan as JP
+        from ..core.common import fmt_T
+        from . import jde_ui as JU
+        infos = getattr(self, "all_runs", None) or []
+        runs, lack = JP.map_for(infos, T, label)
+        if runs and lack is None:
+            return JU.judge(self, runs, done)
+        want = f"{fmt_T(T)} " if T is not None else ""
+        how = "磁場空白直接「存成 notebook…」，跑它的 DO = 8：沿著磁場、每個磁場 +I、−I 輪流量，它會自己決定"
+        if runs:
+            text = f"{want}只有 run {runs[0]}，還缺 {'+I' if lack > 0 else '−I'} 的那一張。{how}"
+        elif infos:
+            text = f"現在開的資料庫裡，{want}這個接點還沒有正、負輪流量的 Ic(B)，也沒有成對的掃場 2D。{how}"
+        else:
+            text = "分析頁還沒有開資料庫：先開你量測的那一個，再按一次"
+        done({"lines": ["✗ " + text], "at": None, "code": ""})
+        return None
 
     def show_measure_view(self):
         """主視窗切到 🔬 量測分頁（分析的畫面藏起來，不關掉；量測照常跑）。"""

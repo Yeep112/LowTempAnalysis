@@ -100,6 +100,19 @@ def tint(only, picked):
     return fill, legible(acc["text"] if only or picked else T.TEXT, fill), legible(T.MUTED, fill)
 
 
+def first_row(tr, rows):
+    """看得到的第一列 → (第幾列, 位置)。捲軸的比例只當作起點：有的 Tk 把總列數多算一列，捲到後面會差一列。"""
+    n = len(rows)
+    at = min(int(tr.yview()[0] * n), n - 1)
+    for k in (*range(at, min(at + 3, n)), *range(at - 1, max(at - 3, -1), -1)):
+        box = tr.bbox(rows[k]) if k >= 0 else ""
+        if box:
+            while k and tr.bbox(rows[k - 1]):
+                k, box = k - 1, tr.bbox(rows[k - 1])
+            return k, box
+    return -1, ""
+
+
 class Rail:
     """app._day_rail。fill()：清單重填了；paint()：捲動、換選取。"""
 
@@ -180,7 +193,7 @@ class Rail:
             rows, n = (), len(self.days)
             if n and cv.winfo_manager():
                 rows = tr.get_children()
-            first, box = self._first(rows) if n and len(rows) == n else (-1, "")
+            first, box = first_row(tr, rows) if n and len(rows) == n else (-1, "")
             if not box:                                    # 還沒排好、空的清單
                 self._rule([])
                 return 0
@@ -206,18 +219,6 @@ class Rail:
         except (tk.TclError, ValueError, IndexError, KeyError):
             _swallowed()
             return 0
-
-    def _first(self, rows):
-        """看得到的第一列 → (第幾列, 位置)。捲軸的比例只當作起點：有的 Tk 把總列數多算一列，捲到後面會差一列。"""
-        tr, n = self.tree, len(rows)
-        at = min(int(tr.yview()[0] * n), n - 1)
-        for k in (*range(at, min(at + 3, n)), *range(at - 1, max(at - 3, -1), -1)):
-            box = tr.bbox(rows[k])
-            if box:
-                while k and tr.bbox(rows[k - 1]):
-                    k, box = k - 1, tr.bbox(rows[k - 1])
-                return k, box
-        return -1, ""
 
     def _block(self, text, top, end, cut_top, cut_end, h, W, colors):
         cv, g, r = self.cv, T.px(1), T.px(6)

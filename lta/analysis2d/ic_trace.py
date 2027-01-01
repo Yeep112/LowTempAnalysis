@@ -14,6 +14,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import beside as BS
+from ..core import onescan as OS
 from ..core import bulkline as BL
 from ..core import evenout as EO
 from ..core import hues as HU
@@ -23,6 +24,7 @@ from ..core import ridge as RD
 from ..core import junction as JN
 from ..core import limits as LM
 from ..core import oneway as OW
+from ..core import rounds as RN
 from ..core import smallstep as SS
 from ..core import stylekey as SK
 from ..core.legs import step_of
@@ -182,7 +184,7 @@ def _bulk_lines(q):
     return [_steepest(y, q["D"], q["gm"], float(np.median(np.diff(ga)))) for y in out] if f > 1 else out
 
 
-def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
+def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False, crept=False):
     """真的去找的那一段（慢的）；結果只有幾條線，留很多張也不佔記憶體。
     own：這一段磁場裡 Ic 完全不變的時候，那條平的就是 Ic（配成一對的另一邊會變才給，own_lines；v2.208.0）。"""
     g, V = s["g"], s["V"]
@@ -195,6 +197,11 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
     if s.get("flat"):                                                     # 平掉的那一段：微分不能用，但是電壓很大，不是不知道（v2.206.0）
         W = np.where(_tail(V), s["flat"], W)
     begin = int(np.searchsorted(g, lo)) if lo is not None else 0
+    if not lock and not first and not crept and s.get("field", True) and not s.get("flat"):      # 靠近 T_c 跳之前慢慢長出來的、跳上去就停的（v2.224.0）；「剛離開零電壓」要看的就是那裡，照舊
+        got = BL.own_jump(W, BL.plateau(W, begin), noise, g)
+        if got is not None:                                               # 平常的找法讀得對就照平常的
+            t = _find(s, D, gm, lock, static, lo, hi, keep, k, first, own, True)
+            return _own_jump(t, got, W, noise, g, lo, hi) if _off_jump(t, got, g) > 0.05 else t
     U, nU = _volts(g, W, noise) if lock else (W, noise)                   # 「跳上去了沒有」要看電壓：lock-in 的正常態是定值，先積分回去（v2.208.0；以前寫成沒掃到、或描到 bulk）
     short = LM.reach(g, U, nU)                                           # 電流有沒有掃到 Ic（v2.206.0）
     score = RD.peaks_score(A)
@@ -347,6 +354,33 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
             d = np.where(none & (np.abs(d - v) > np.maximum(8 * float(np.median(np.diff(g))), 0.15 * d)), np.nan, d)
     return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past, mid=mid, err=err, small=small, huge=huge, up_v=up_v, up_top=up_top, short=short, dead=dead, late=late,
                 still=0.5 * float(ga[vague[0]] + ga[vague[1]]) if still else None)
+
+
+def _off_jump(t, got, g):
+    """平常找到的線，幾成的磁場不在那條 IV 自己真的跳上去的地方（BL.own_jump）、或在那之前多描了一條先跳的。"""
+    rows, at = got["rows"], got["at"]
+    far = np.maximum(1.5 * float(np.median(np.diff(g))), 0.07 * at)
+    with np.errstate(invalid="ignore"):
+        off = ~(np.abs(t["v"] - at) <= far)
+        for q in t["small"]:
+            off = off | (q["v"] < at - far)
+    return float(off[rows].mean())
+
+
+def _own_jump(t, got, W, noise, g, lo, hi):
+    """_find 的結果換成每一條 IV 自己跳上去的地方：線、峰、誤差都照它；慢慢長出來的那一段記在 early，不當成先跳的第一個 Ic。"""
+    rows, at, step = got["rows"], got["at"].copy(), float(np.median(np.diff(g)))
+    at[(at < (lo or 0.0)) | (at > (hi if hi is not None else np.inf))] = np.nan
+    v = np.where(rows, at, np.where(np.abs(t["v"] - np.nanmedian(at)) < 0.25 * np.nanmedian(at), t["v"], np.nan))      # 自己那一條看不出來的磁場：平常找到的離大家很近才留
+    R = SS.rises(np.where(np.isfinite(W), W, 0.0))
+    j = np.searchsorted(g, np.where(np.isfinite(v), v, 0.0))
+    up_v = np.where(np.isfinite(v), np.max([R[np.arange(len(v)), np.clip(j + x, 0, len(g) - 1)] for x in (-1, 0, 1, 2)], axis=0), np.nan)
+    mid, err = RE.center(W, noise, np.where(np.isfinite(v), j, -1), g)
+    out = dict(t, v=v, d=np.where(np.isfinite(v), v + 0.5 * step, np.nan), mid=mid, err=err, small=[], up_v=up_v, up_top=up_v.copy(), huge=v.copy(), still=None, jumped=got["kind"],
+               early=np.where(np.isfinite(got["start"]) & (got["start"] < v), got["start"], np.nan), bands=[b for b in t["bands"] if b[0] > 1.15 * np.nanmax(v)])
+    out["pre"] = float(np.nanmedian(got["pre"])) if np.isfinite(got["pre"]).any() else 0.0
+    out["short"] = np.where(np.isfinite(v), 0, t["short"])
+    return out
 
 
 def _too_soon(W, noise, g, v, err, small, old, begin=0):
@@ -1504,6 +1538,9 @@ def rescans(info, runs, most=2):
     return tuple(k for _gap, k in sorted(got)[:most])
 
 
+TURNS = "同一次量測的一起看，平均"
+
+
 def same_again(info, runs):
     """同樣條件重掃的：同一種電流、同一個溫度和閘極、同一組接點、往同一邊掃、磁場範圍差不多 → (run, …)，近的先（可以平均的；v2.196.0）。"""
     me, got = _scan(info), []
@@ -1534,10 +1571,46 @@ def _same_offer(app, text):
     infos = picked(app)
     have = {i.run_id for i in infos}
     again = {k for i in infos for k in same_again(i, every(app))} if infos and len(infos) <= 12 else set()
+    from ._temps import WAYS
+    if infos and app.current_param("jde_rows") == WAYS[0] and again <= have and RN.same(infos) is not None:      # 同一次量測的好幾趟：JDE 頁已經自動平均了（v2.224.0）
+        return None
     return text if again - have or (again and not app.current_param("jde_avg")) else None
 
 
 add_same.offer = _same_offer
+
+
+def _turns(app):
+    """選的第一筆屬於同一次量測（每個磁場 +I、−I 輪流掃好幾條，或走好幾趟；core/rounds）→ 那一次的每一筆；不是、或只有正負各一條 → []。"""
+    infos = picked(app)
+    s = RN.find(app.all_runs).get(int(infos[0].run_id)) if infos else None
+    got = [i for i in every(app) if s is not None and int(i.run_id) in s.ids]
+    return got if len(got) > 2 and OS.both_sides(got) and len({i.run_id for i in infos} - {r.run_id for r in got}) == 0 else []
+
+
+def open_turns(app):
+    """一鍵：同一次量測的全部選起來，打開「二極體效應 JDE」，正、負各平均成一條（v2.224.0，使用者 2027-01-01「分析軟體也要能分析這類的數據」）。"""
+    from ._temps import WAYS
+    from .diode import NAME as JDE
+    got = _turns(app)
+    if not got:
+        app.status("這一筆不是每個磁場正、負輪流掃好幾條的（同時開始、條件一樣的好幾筆）", "info")
+        return
+    app.select_run_ids([r.run_id for r in got])
+    app.features.select(JDE)
+    app.set_params({"jde_rows": WAYS[0]})
+    app.status(f"同一次量測的 {len(got)} 筆都選起來，正、負各平均成一條；± 變小多少寫在文字結果", "ok")
+
+
+def _turns_offer(app, text):
+    """同一次量測的還沒選齊、或還沒平均 → 按鈕寫幾筆。"""
+    from .diode import NAME as JDE
+    got = _turns(app)
+    done = got and len(picked(app)) == len(got) and app.current[app.category].name == JDE
+    return f"同一次量測的 {len(got)} 筆一起看，平均" if got and not done else None
+
+
+open_turns.offer = _turns_offer
 
 
 def add_rescans(app):
@@ -1741,7 +1814,8 @@ def ic_trace(fig, items, p):
     p = own_lines(items, p, fs)                                              # 一邊在這段磁場完全不變、另一邊會變：不變的那邊照樣拿來比（v2.208.0）
     parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in item_parts(m, p, fs, it.run_id)]      # 描線不用平滑過的（Item.sharp）
     if not parts:
-        raise ValueError("這張圖的電流點太少，描不出來")
+        few = min(len(sharp(it).map2d().z.values) for it in items)
+        raise ValueError(f"才量了 {few} 個磁場：至少要 5 個才描得出 Ic。還在量就等一下，會自己更新" if few < 5 else "這張圖的電流點太少，描不出來")
     want, off_ = [q for q in KINDS if p.get("tr_by", BY[0]) in (BY[0], BY[1] if q == "d" else BY[2])], lambda r: I0.value(p, fs, r)
     main = "v" if "v" in want else "d"
     again, meant = AV.groups(parts, same_state, swept_up) if len(parts) > 1 else [], []
@@ -1802,7 +1876,7 @@ def ic_trace(fig, items, p):
         y, t_ = np.where(fill, np.nan, q[kind] / fs), torn(q)
         ln, = ax.plot(*GL.join(x, y, t_["gone"], t_["stop"] | fill), color=col, **kw)      # 刪掉的、描不到的磁場：線直接接到下一點（v2.216.0）
         if fill.any() and (ax in overs.values() or "v" not in want):              # 用原始的 V 補的：空心、細線；色圖上原始的 V 自己有一條，不用再畫
-            edge = np.convolve(fill, [1, 1, 1], "same") > 0                   # 多畫旁邊那一點，線才接得起來
+            edge = np.convolve(fill, [1, 1, 1])[1:-1] > 0                   # 多畫旁邊那一點，線才接得起來
             ax.plot(x, np.where(edge, q[kind] / fs, np.nan), color=col, lw=0.8, ls=":", gid="nohover")
             SK.note(ax.plot(x[fill], (q[kind] / fs)[fill], ls="none", marker=kw.get("marker") or "o", ms=kw.get("ms", 3), mfc="none", mec=col, mew=0.8, gid="nohover")[0], SK.FILLED)
             for j in np.flatnonzero(fill):                                    # 點它 = 排除原始的 V 的那一點（那裡沒有 dV/dI 的點）
@@ -2061,7 +2135,7 @@ def ic_trace(fig, items, p):
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True, names=call,
                             move=lambda pid, yv: _moved(pid, yv * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[(t, stay(f)) for t, f in I0.buttons(zero, p, fs, unit, [r for i in full for q in groups[i] for r in AV.runs_in(q)]) + SM.buttons(parts, p)] + fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(AV.align_now))] if AV.moved_only(meant) else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
-                  [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)]) + ([] if again else [("加上重掃的並平均", stay(add_same))]),
+                  [(TURNS, open_turns), ("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)]) + ([] if again else [("加上重掃的並平均", stay(add_same))]),
                   hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if many and xlab == "T (K)" else ("tr_sw",)) + (() if len(groups) >= 3 and xlab == "T (K)" else (AF.ON,)) + (() if ivs else ("tr_iv",)),
                   hint="刪掉一點：點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以上下拖到對的位置（變 ◆）；"
                        + ("要看線有沒有描對：圖上方「一個一個對照色圖」" if many and not few else "描到別條線：參數區「只在這段 |I| 找」"))

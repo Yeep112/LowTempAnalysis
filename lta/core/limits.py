@@ -656,11 +656,14 @@ def gate(func, trim=False, twins=False):
     """每一個功能都包這一層：平掉的那幾筆換成拿掉那一段的（trim），結果寫出來。twins：磁場在同一張裡來回掃的，往上、往下當兩張（v2.213.0）。"""
     @functools.wraps(func)
     def run(fig, items, p):
-        from . import evenout, legs
+        from . import evenout, legs, onescan
         from .order_t import with_fix
+        items, sofar = onescan.level(items) if trim else (items, [])       # 同一次量測還沒量完的：只看量完的磁場、量完的那幾趟（v2.224.0）
         got = [trimmed(it) for it in items]
         use = [w for it in got for w in (legs.both(evenout.grained(it)) if twins else [legs.outward(evenout.grained(it))])] if trim else items      # 每一條來回掃的只用往外掃的那一半（v2.208.0）
-        res = with_fix(func(fig, use, p))
+        res = with_fix(func(fig, use, p), infos=[i for i in (getattr(it, "info", None) for it in items) if i is not None])
+        if sofar:
+            res.text = "\n".join([*sofar, str(res.text or "")])
         if trim and "tr_use" in p:
             _lockin(res, use, p)
         return tell(res, flat_words(got, trim) + over_words(items) + evenout.words(items) + (legs.words(use) if trim else legs.fixed_words(legs.was_fixed(items), brief=True)))
@@ -682,8 +685,8 @@ def gate_fn(fn):
     """背景計算、每一筆的預設值：和畫圖用同一份（平掉的拿掉）。"""
     @functools.wraps(fn)
     def run(items, *a, **k):
-        from . import evenout, legs
-        use = [legs.outward(evenout.grained(trimmed(it))) for it in items]
+        from . import evenout, legs, onescan
+        use = [legs.outward(evenout.grained(trimmed(it))) for it in onescan.level(items)[0]]
         out = fn(use, *a, **k)
         if a and isinstance(a[0], dict) and "tr_use" in a[0] and len(a) > 1:       # 背景先看好（畫圖的時候直接拿）
             from ..analysis2d._small import behind_lockin

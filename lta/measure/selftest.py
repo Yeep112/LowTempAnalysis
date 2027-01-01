@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -1591,6 +1592,7 @@ def check_gui():
             for w, h in sizes:
                 root.geometry(f"{w}x{h}")
                 pump(0.25)
+                until(lambda: all(k.winfo_ismapped() for k in keys), 5)    # 電腦忙的時候 0.25 秒還沒排好版（v2.224.0：兩份測試一起跑時偶爾會少一塊）
                 W, H = root.winfo_width(), root.winfo_height()
                 for k in keys:
                     x, y = k.winfo_rootx() - root.winfo_rootx(), k.winfo_rooty() - root.winfo_rooty()
@@ -2146,6 +2148,7 @@ def check_square_gui():
     from . import square_ui as SU
     assert SU.pasted("T_K      = 1.9\nB_mT     = -2.5      # 走磁場那一格寫 at(-2.5)；對照那一筆 at(1.9)\nI_b      = 301e-6      # 264 ~ 338") == {"amp": "301u", "fields": "-2.5, 1.9", "T": "1.9"}
     assert SU.pasted("jde.this(\n    T     = 1.9,         # 溫度\n    plus  = 1.9,  # 對照\n    minus = -2.5,\n    I_b   = 301e-6,\n)") == {"amp": "301u", "fields": "-2.5, 1.9", "T": "1.9"}
+    assert SU.pasted("T_K   = 1.9        # 溫度\nPLUS  = 1.9\nMINUS = -2.5\nI_b   = 301e-6   # 264 ~ 338 uA\n") == {"amp": "301u", "fields": "-2.5, 1.9", "T": "1.9"}
     assert SU.pasted("    plus  = None, # 記得填\n    minus = -2.5,\n    T = 0.0,") == {"fields": "-2.5"} and SU.pasted("別的東西") == {}
     eng, bk = _sim_engine()
     owed = [0.0]
@@ -2177,15 +2180,24 @@ def check_square_gui():
         sp.frame.master.select(sp.frame)
         sp.ent["folder"].delete(0, "end")
         sp.ent["folder"].insert(0, d)
+        asked, long = [], ["2.6 K：run 11（+I）、run 12（−I）"] + ["磁場中心 −0.40 mT：正、負疊得最好的地方 = 磁鐵、樣品的殘留磁場，正、負磁場要對它取，不是對 0"] * 5
+        con.on_judge = lambda T, label, done: (asked.append((T, label)), done({"lines": long, "at": {}, "code": "T_K   = 2.6\nPLUS  = 0.5\nMINUS = -1.3\nI_b   = 401e-6   # 380 ~ 420 uA\n"} if T != 9.0 else {"lines": ["✗ 沒有正、負成對的掃場 2D"], "at": None, "code": ""}))
         for scale in (1.5, 1.0):
             root.tk.call("tk", "scaling", scale * 96 / 72)
             dlg = sp.open_square()
             until(lambda: False, 0.3)
+            dlg.ent["T"].delete(0, "end")
+            dlg.btn_judge.invoke()                                           # 說明變長，下面的按鈕也不能被擠出去
+            until(lambda: False, 0.3)
+            assert dlg.ent["fields"].get() == "-1.3, 0.5" and dlg.ent["amp"].get() == "401u" and dlg.ent["T"].get() == "2.6" and "自己決定" in dlg.said.cget("text"), dlg.said.cget("text")
             X, Y, W, H = dlg.win.winfo_rootx(), dlg.win.winfo_rooty(), dlg.win.winfo_width(), dlg.win.winfo_height()
-            assert H <= root.winfo_screenheight() * 0.86
-            for k in (dlg.head, dlg.msg, dlg.box, dlg.btn, dlg.btn_nb, dlg.btn_paste, *dlg.ent.values()):
-                assert k.winfo_ismapped() and k.winfo_height() > 8 and k.winfo_rootx() >= X and k.winfo_rootx() + k.winfo_width() <= X + W + 1 \
-                    and k.winfo_rooty() + k.winfo_height() <= Y + H + 1, f"{scale}：{k} 被切掉"
+            assert H <= root.winfo_screenheight() * 0.91
+            for k in (dlg.msg, dlg.btn, dlg.btn_nb, dlg.btn_paste):          # 最下面這幾個不用捲就看得到
+                assert k.winfo_ismapped() and k.winfo_height() > 8 and k.winfo_rooty() + k.winfo_height() <= Y + H + 1, f"{scale}：{k} 被切掉"
+            view, body = dlg.sf.canvas.winfo_height(), dlg.sf.body.winfo_reqheight()
+            assert view >= body - 1 or dlg.sf.canvas.yview() != (0.0, 1.0), (scale, view, body, "放不下的要能捲")
+            for k in (dlg.head, dlg.btn_judge, dlg.said, dlg.msg, dlg.box, dlg.btn, dlg.btn_nb, dlg.btn_paste, *dlg.ent.values()):
+                assert k.winfo_ismapped() and k.winfo_height() > 8 and k.winfo_rootx() >= X and k.winfo_rootx() + k.winfo_width() <= X + W + 1, f"{scale}：{k} 被切掉"
             if scale > 1:
                 dlg.win.destroy()
 
@@ -2195,19 +2207,24 @@ def check_square_gui():
                 dl.ent[k].insert(0, v)
             dl.refresh()
         put(dlg, **{k: "" for k in dlg.ent if k != "called"})
-        assert "先填" in dlg.msg.cget("text") and dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["disabled"])
+        assert "電流最大" in dlg.msg.cget("text") and dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["disabled"])
+        put(dlg, T="9", label="I+_1, V+_2, V-_3, I-_4", fields="1.5", top="450u")
+        dlg.btn_judge.invoke()                                               # 看不出來：寫原因，原本填的不動
+        assert asked[-1] == (9.0, "I+_1, V+_2, V-_3, I-_4") and dlg.ent["fields"].get() == "1.5" and "✗" in dlg.said.cget("text")
+        con.on_judge = lambda T, label, done: done({"lines": ["⚠ 分開掃的兩張，只能參考"], "at": {}, "pair": True, "code": 'T_K   = 2.6\nPLUS  = "auto"\nMINUS = "auto"\nI_b   = None\n'})
+        dlg.btn_judge.invoke()                                               # 分開掃的兩張 2D 只能參考：磁場不動，叫他跑 DO = 8
+        assert dlg.ent["fields"].get() == "1.5" and dlg.ent["T"].get() == "2.6" and "DO = 8" in dlg.said.cget("text"), dlg.said.cget("text")
+        put(dlg, fields="")                                                  # 磁場空白：notebook 每個溫度自己決定，控制台不能排
+        assert "DO = 8" in dlg.msg.cget("text") and dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["!disabled"]), dlg.msg.cget("text")
+        with open(dlg.save_notebook(os.path.join(d, "2D.ipynb")), encoding="utf-8") as f:
+            text = f.read()
+        assert re.search(r'"PLUS = \\"auto\\" ', text) and re.search(r'"MINUS = \\"auto\\" ', text) and "SCAN = (-3, 3, 0.2)" in text and '"B_TOP = None' in text
         put(dlg, fields="-2.5, 1.8", top="450u", label="I+_1, V+_2, V-_3, I-_4")      # 超過模擬的上限：不能排，notebook 可以存
         assert dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["!disabled"]) and "不能排" in dlg.msg.cget("text") and dlg.apply() == 0, dlg.msg.cget("text")
         got = dlg.save_notebook(os.path.join(d, "方波.ipynb"))
-        from . import square_nb as NB
-        side = os.path.join(d, NB.PROGRAM)
-        with open(got, encoding="utf-8") as f, open(side, encoding="utf-8") as g:
-            assert "450e-6" in f.read() and g.read() == NB.program()
-        with open(side, "a", encoding="utf-8") as g:                                     # 他自己改過的程式：不蓋掉，改名留著
-            g.write("# mine\n")
-        dlg.save_notebook(got)
-        kept = [n for n in os.listdir(d) if "舊的" in n]
-        assert len(kept) == 1 and kept[0] in dlg.msg.cget("text") and NB.version() in kept[0] and dlg.save_notebook(got) and [n for n in os.listdir(d) if "舊的" in n] == kept, (kept, dlg.msg.cget("text"))
+        with open(got, encoding="utf-8") as f:
+            text = f.read()
+        assert "I_MAX = 450e-6" in text and text.count('"cell_type": "code"') == 1 and "下一步" in dlg.msg.cget("text"), dlg.msg.cget("text")
         put(dlg, top="abc")
         assert "不是數字" in dlg.msg.cget("text") and dlg.save_notebook(os.path.join(d, "x.ipynb")) is None
         put(dlg, fields="1.8, 0.3", top="5u", step="0.1u", ivs="1", cycles="2", n_plus="6", n_minus="3")
@@ -2384,21 +2401,27 @@ def check_square():
         sp = SQ.check({"outputs": {"I": {"kind": "current", "max_abs": 1}, "By": {"kind": "field", "max_abs": 1}}, "readings": {"V": {"unit": "V"}}},
                       dict(base, top=4.5e-4, amp=3e-4, start=2e-4, step=5e-6, folder=""))
         text, ver = NB.build(sp, "my_src, meas_voltage_K9, magnet_z.field", 1.9), NB.version()
-        code = ["".join(c["source"]) for c in json.loads(text)["cells"] if c["cell_type"] == "code"]
-        assert re.fullmatch(r"V\d+", ver) and all(c.startswith(f"# ━━━━━ {ver} ━━━━━ ") for c in code) and f'jde.VERSION != "{ver}"' in code[0], "每一格都寫第幾版，旁邊的程式不是同一版會停"
-        prog = ast.parse(NB.program())
-        sig = {f.name: {a.arg for a in f.args.args} for f in prog.body if isinstance(f, ast.FunctionDef)}
-        called = {}
-        for c in code:
-            for n_ in ast.walk(ast.parse(c)):
-                if isinstance(n_, ast.Call) and isinstance(n_.func, ast.Attribute) and getattr(n_.func.value, "id", "") == "jde":
-                    assert {k.arg for k in n_.keywords} <= sig[n_.func.attr], (n_.func.attr, [k.arg for k in n_.keywords])      # 程式真的有這個參數
-                    called.setdefault(n_.func.attr, []).append({k.arg: ast.unparse(k.value) for k in n_.keywords})
-        one, two = called["sample"][0], called["this"][0]
-        assert len(code) == 5 and len(called["run"]) == 1 and (one["src"], one["volt"], one["field"]) == ("my_src", "meas_voltage_K9", "magnet_z.field") and "magnet_y" not in text, called
-        assert float(one["I_max"]) == 4.5e-4 and one["I_wash"] == "None" and one["B_from"] == "-8" and float(one["B_max"]) > 8 and float(two["I_b"]) == 3e-4 and two["T"] == "1.9", (one, two)
-        assert two["plus"] == "1.8" and two["minus"] == "(-2.5, -0.5)" and two["step"] == "0.25" and (two["n_plus"], two["n_minus"], two["cycles"], two["ivs"]) == ("5", "3", "3", "2"), two
-        assert NB.rounds([1e-3, 2e-3, (-3e-3, -1e-3)]) == [(1e-3, (-3e-3, -1e-3)), (2e-3, None)] and NB.build(dict(sp, fields=[1e-3, 2e-3, -1e-3])).count("jde.this(") == 2, "同一邊兩個磁場：分兩次"
+        code, = ["".join(c["source"]) for c in json.loads(text)["cells"] if c["cell_type"] == "code"]
+        assert re.fullmatch(r"V\d+", ver) and code.startswith(f"# ━━━━━ {ver} ━━━━━ ") and not re.search(r"@[A-Z]+@", text), code[:200]
+
+        def told(t):
+            """一格裡最上面填的 → {名稱: 值}（a, b = 1, 2 也分開）。"""
+            out = {}
+            for x in ast.parse(t).body:
+                if isinstance(x, ast.Assign):
+                    a, v = x.targets[0], ast.literal_eval(x.value)
+                    out.update(zip([e.id for e in a.elts], v) if isinstance(a, ast.Tuple) else [(a.id, v)])
+            return out
+        one = told(code)
+        prog = one.pop("CODE")
+        ast.parse(prog)
+        names = next(ast.literal_eval(x.value.func.value) for x in ast.parse(prog).body if isinstance(x, ast.Assign) and getattr(x.targets[0], "id", "") == "NAMES").split()
+        assert set(one) == {"DO", *names}, ("最上面填的和程式讀的要一樣", set(one) ^ {"DO", *names})
+        assert one["DO"] == 0, "存出來的先只檢查，不會一跑就加電流"
+        assert (one["SRC"], one["VOLT"], one["FIELD"]) == ("my_src", "meas_voltage_K9", "magnet_z.field") and one["I_MAX"] == 4.5e-4 and one["I_WASH"] is None and one["B_FROM"] == -8 and one["B_TOP"] > 8 and one["I_b"] == 3e-4 and one["T_K"] == 1.9, one
+        assert one["PLUS"] == 1.8 and one["MINUS"] == (-2.5, -0.5) and one["STEP"] == 0.25 and (one["N_PLUS"], one["N_MINUS"], one["CYCLES"], one["IVS"]) == (5, 3, 3, 2), one
+        more = NB.build(dict(sp, fields=[1e-3, 2e-3, (-3e-3, -1e-3)]))
+        assert told("".join(json.loads(more)["cells"][1]["source"]))["PLUS"] == 1 and "之後再換成 2" in more, "同一邊兩個磁場：先量第一個，另一個寫在旁邊"
         old = dict(base, points=7)
         old.pop("n_plus"), old.pop("n_minus")
         again = SQ.check({"outputs": {"I": {"kind": "current", "max_abs": 1}, "By": {"kind": "field", "max_abs": 1}}, "readings": {"V": {"unit": "V"}}}, old)

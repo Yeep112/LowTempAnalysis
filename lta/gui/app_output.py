@@ -327,7 +327,7 @@ class OutputMixin:
             if state["tmp"] is None:
                 state["tmp"] = os.path.join(TMP.mkdtemp(prefix="lta_prev_"), "preview.png")
             ex = ST.export_cfg(self.gui_settings)
-            w_in = ex["w_cm"] / 2.54 if ex["mode"] == "fixed" else float(self.fig.get_size_inches()[0])
+            w_in = ex["w_cm"] / 2.54 if ex["mode"] == "fixed" else ex["box"][0] / 100 if ex["mode"] == "box" else float(self.fig.get_size_inches()[0])
             dpi = max(20, min(150, int(T.px(430) / max(w_in, 0.5))))
             want, _note = self._ranges_for_save()          # 預覽也用「上次存這張圖的範圍」（和真的存出來一樣）
             before = self._view_lims()
@@ -2153,9 +2153,12 @@ class OutputMixin:
             return self.save_html(path, fig)
         ex = ex or ST.export_cfg(self.gui_settings)
         dpi = int(dpi or self.settings.get("dpi", 300))
-        if ex["mode"] != "fixed":
+        if ex["mode"] == "screen":
             self._savefig(fig, path, dpi=dpi, bbox_inches="tight")
             return f"同畫面大小，{dpi} dpi"
+        if ex["mode"] == "box":                      # 每張一樣大：視窗多寬都不影響（v2.224.0）；字、線和畫面上一樣
+            w_in, h_in = ST.box_inches(self.gui_settings, fig, whole=self._fixed_size())
+            ex = dict(ex, w_cm=w_in * 2.54, h_cm=h_in * 2.54, font=ST.EXPORT_FONTS[0])
         import matplotlib.text as mtext
         old_size = fig.get_size_inches().copy()
         pt = ST.export_font_pt(ex)
@@ -2205,12 +2208,12 @@ class OutputMixin:
                 axis.set_tick_params(length=length, width=width)
             fig.set_size_inches(old_size, forward=False)
         font = f"字 {pt:g} pt，" if pt else ""
-        return f"{ex['w_cm']:g} × {ex['h_cm']:g} cm，{font}{dpi} dpi"
+        return f"{ex['w_cm']:.3g} × {ex['h_cm']:.3g} cm，{font}{dpi} dpi"
 
     def _refresh_export_choice(self):
         ex = ST.export_cfg(self.gui_settings)
         cur = ST.export_label(ex)
-        values = [label for label, _ in ST.EXPORT_PRESETS]
+        values = [ST.export_label(dict(ex, mode="box"))] + [label for label, _ in ST.EXPORT_PRESETS]
         if cur not in values:
             values.append(cur)
         values.append("自訂大小…")
@@ -2223,6 +2226,8 @@ class OutputMixin:
     def _set_export(self, **kw):
         ex = ST.export_cfg(self.gui_settings)
         ex.update(kw)
+        ex.pop("box", None)                          # 寬、高跟「圖的大小」那一列走，不另外記
+        ex["picked"] = True
         self.gui_settings["export"] = ex
         ST.save_settings(self.gui_settings)
         self._refresh_export_choice()
@@ -2233,6 +2238,8 @@ class OutputMixin:
             self._refresh_export_choice()
             self.edit_export()
             return
+        if choice.startswith("固定 "):
+            self._set_export(mode="box")
         for label, size in ST.EXPORT_PRESETS:
             if label == choice:
                 if size is None:
@@ -2258,8 +2265,10 @@ class OutputMixin:
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         mode = tk.StringVar(value=ex["mode"])
-        ttk.Radiobutton(body, text="跟畫面上的圖一樣（自動裁掉空白）", value="screen", variable=mode).grid(
-            row=0, column=0, columnspan=4, sticky="w")
+        two = tk.Frame(body, bg=T.CARD)
+        two.grid(row=0, column=0, columnspan=5, sticky="w")
+        ttk.Radiobutton(two, text=f"每張一樣大：{ex['box'][0]} × {ex['box'][1]}，不管視窗多寬（在「多張圖・大小」的寬、高改）", value="box", variable=mode).pack(anchor="w")
+        ttk.Radiobutton(two, text="跟畫面上的圖一樣（自動裁掉空白；視窗多扁就存多扁）", value="screen", variable=mode).pack(anchor="w", pady=(4, 0))
         ttk.Radiobutton(body, text="指定大小", value="fixed", variable=mode).grid(row=1, column=0, columnspan=4,
                                                                              sticky="w", pady=(4, 0))
         w_var, h_var = tk.StringVar(value=f"{ex['w_cm']:g}"), tk.StringVar(value=f"{ex['h_cm']:g}")

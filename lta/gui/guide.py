@@ -575,6 +575,17 @@ def _square(app):
     return f(app)
 
 
+def _wave_page(app):
+    """打開「±I 輪流切換」；清單上有方波就選最後一筆（v2.224.0）。"""
+    from ..analysis1d import switch_pm
+    runs = [r.run_id for r in app.all_runs if switch_pm._requires(r)]
+    if not runs:
+        app.status("這個檔案沒有方波（±I 輪流切換）的資料", "info")
+        return None
+    app.select_run_ids([max(runs)])
+    return goto_feature(app, switch_pm.NAME)
+
+
 def _wave(app):
     """正負 IV 疊在一起、標出方波的電流範圍（v2.221.0）；選的不是 1D 就說怎麼選。"""
     from ..analysis1d import repeat as RP
@@ -585,6 +596,12 @@ def _wave(app):
     return RP.open_wave(app)
 
 
+def _jde_plan(app):
+    """JDE 量測進度（v2.224.0）。"""
+    from .jde_ui import open_progress
+    return open_progress(app)
+
+
 def action_map(app):
     """ACTIONS 的代碼 → 要做的事（Ctrl+K、說明中心「怎麼做」的「→ 打開」共用）。"""
     return {"save": app.save_figure, "export_cfg": app.edit_export, "auto_offset": app.auto_offset,
@@ -592,7 +609,7 @@ def action_map(app):
             "stack_dir": lambda: (app.stack_var.set("由高溫往上" if app.stack_var.get() == "由低溫往上" else "由低溫往上"),
                                   app._on_stack_dir()),
             "settings_perf": lambda: app.open_settings(tab="資料與輸出"), "settings": app.open_settings,
-            "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
+            "jde_plan": lambda: _jde_plan(app), "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
             "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "channels": app.open_channels, "labels": app.edit_labels,
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "submean": app.toggle_submean, "eraser": app.toggle_eraser,
             "raw": app.toggle_raw, "kink": app.toggle_kink, "post": app.post_menu,
@@ -628,7 +645,7 @@ def action_map(app):
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
-            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app), "wave": lambda: _wave(app),
+            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "autopage": lambda: _wave_page(app), "setrail": lambda: app.set_set_rail(not app.gui_settings.get("set_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app), "wave": lambda: _wave(app),
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
@@ -2264,7 +2281,8 @@ class HelpCenter:
             self._go_link(f"{a.icon} {a.title(app.probe)}", lambda n=a.name, k=prm.key: (reveal_param(app, n, k),
                                                                                        self.win.lift()),
                           H.param_where(None, prm))
-            tip = prm.tip or H.tip(a.name, prm.key)
+            from .. import physics as PHY
+            tip = (prm.tip or H.tip(a.name, prm.key) or "") + PHY.aux(prm.key)
             if tip:
                 self._lab(tip, fg=T.MUTED, font=T.font(9), padx=(24, 0))
         cur = app.current.get(app.category) if hasattr(app, "current") else None

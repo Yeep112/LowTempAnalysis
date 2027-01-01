@@ -347,6 +347,8 @@ def switch_pm(fig, items, p):
                                      [[g["run"], int(k_), int(o_), float(d_), int(ok_)] for g, e in zip(got, each) if e for k_, o_, d_, ok_ in zip(e["k"], e["on"], e["d"], e["good"])])
         lines.append(f"超過 {MANY} 段：上面只放前面 {SHOW} 段（要看別的地方：左邊「只看第幾次讀數到第幾次」）" + ("，最下面那張是全部" if p.get("sw_each", True) else ""))
     acts = [("分成上下兩張（電流、電阻）", lambda app: one_page(app, False))] if together else [("電流、電壓畫在同一張", one_page)] if all(g["V"] is not None and g["seg"] for g in got) else []
+    from ..core.jdeplan import links
+    acts += links(items, "iv")
     return Result(text="\n".join(lines), cards=cards, export=export, actions=acts)
 
 

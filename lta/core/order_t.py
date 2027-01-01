@@ -117,20 +117,23 @@ def words(rows, fmt, runs=None):
     return out
 
 
-def suspects(text):
-    """文字結果說溫度可能標錯、和冷凍機 log 差太多的 → [[run…]…]：同一組的標示一樣，可以一次改（v2.211.0）。只看畫面上寫的編號，不重算、不讀 log。"""
+def suspects(text, infos=()):
+    """文字結果說溫度可能標錯、和冷凍機 log 差太多的 → [[run…]…]：同一組的標示一樣，可以一次改（v2.211.0）。只看畫面上寫的編號，不重算、不讀 log。
+    infos：選的那幾筆的 RunInfo；同一次掃、輪流量的（onescan）溫度一定一樣，一次改完（v2.224.0：以前十筆要改十次）。"""
+    from .onescan import mates
     import re
     out, t = [], str(text or "")
     for m in re.finditer(r"溫度可能標錯：((?:run \d+、?)+)（標 ", t):
         out.append([int(r) for r in re.findall(r"\d+", m[1])])
     out += [[int(r)] for r in re.findall(r"也可能是 run (\d+)（標 ", t)]
     for m in re.finditer(r"⚠ run ([\d、]+) 名稱標的溫度和冷凍機 log 差太多", t):
-        out += [[int(r)] for r in m[1].split("、")]
+        bad, by = [int(r) for r in m[1].split("、")], {i.run_id: i for i in infos}
+        out += [[r.run_id for r in mates(by[k], infos) if r.run_id in bad] or [k] if k in by else [k] for k in bad]
     seen = set()
     return [g for g in out if not seen & set(g) and not seen.update(g)]
 
 
-def with_fix(res, most=2):
+def with_fix(res, most=2, infos=()):
     """「溫度可能標錯」旁邊直接給按鈕：打開那幾筆的「改標籤」，溫度那一格等著打（以前要去清單找到那一筆、選起來、按 F2，再把原本那幾筆選回來）。"""
     if not hasattr(res, "actions") or "標" not in str(getattr(res, "text", "")):
         return res
@@ -139,7 +142,7 @@ def with_fix(res, most=2):
         def go(app):
             app.edit_run_labels(runs, "T")
         return go
-    new = [(f"改 run {'、'.join(map(str, g[:3]))}{' …' if len(g) > 3 else ''} 的溫度…", fix(g)) for g in suspects(res.text)[:most]]
+    new = [(f"改 run {'、'.join(map(str, g[:3]))}{' …' if len(g) > 3 else ''} 的溫度…", fix(g)) for g in suspects(res.text, infos)[:most]]
     if new:
         res.actions = new + [a for a in res.actions or [] if a[0] not in {n[0] for n in new}]
     return res

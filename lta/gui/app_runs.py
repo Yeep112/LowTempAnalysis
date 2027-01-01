@@ -108,6 +108,13 @@ class RunsMixin:
         ST.save_settings(self.gui_settings)
         self.status("清單左邊照日期分段（只量了一天的檔案不會出現）" if on else "清單左邊的日期收起來了（⊞ 可以再打開）", "ok")
 
+    def set_set_rail(self, on):
+        """清單左邊的括號（同一次量測的框在一起），開或關。記住。"""
+        self.gui_settings["set_rail"] = bool(on)
+        self._set_rail.fill()
+        ST.save_settings(self.gui_settings)
+        self.status("同一次量測的用括號框在一起（只有各量一筆的檔案不會出現）" if on else "清單左邊的括號收起來了（⊞ 可以再打開）", "ok")
+
     # ------------------------------------------------------------------ 🏷 只看某一組（v2.124.0）
     def group_ok(self, r, flt):
         """這一筆在不在這一組：("cd", 2) = 第 2 次降溫；("tag", "論文") = 有這個標籤；("notag",) = 沒有任何標籤；
@@ -984,6 +991,7 @@ class RunsMixin:
             from . import condchips, device_ui, listfilter, pickbar as PB, offset_ui as SH
             condchips.refresh(self)                              # 「只看」那一列（v2.216.0）
             self._day_rail.fill()                                # 左邊的日期（v2.216.0）
+            self._set_rail.fill()                                # 同一次量測的括號（v2.224.0）
             PB.refresh(self)
             device_ui.refresh(self)
             listfilter.refresh(self)                             # 一筆都不剩：寫為什麼、點一下看全部（v2.216.0）
@@ -1246,6 +1254,9 @@ class RunsMixin:
         dv = tk.BooleanVar(value=bool(self.gui_settings.get("day_rail", True)))
         m.add_checkbutton(label="左邊照日期分段", variable=dv, command=lambda: self.set_day_rail(dv.get()))
         m._day_var = dv
+        sv = tk.BooleanVar(value=bool(self.gui_settings.get("set_rail", True)))
+        m.add_checkbutton(label="左邊框出同一次量測", variable=sv, command=lambda: self.set_set_rail(sv.get()))
+        m._set_var = sv
         m.add_command(label="欄寬回到自動", command=self.reset_col_widths)
         self._cols_menu = m                             # 測試用
         return m
@@ -1372,7 +1383,10 @@ class RunsMixin:
         self._update_count()
         self._key_sel.seen()
         self._day_rail.paint()                             # 選的是哪一天的：那一塊換成主色的淡色
+        self._set_rail.paint()
         self._update_feature_compat()
+        from . import autopage
+        autopage.follow(self)                              # 方波、Ic(B)：換到看得懂它的那一頁（v2.224.0）
         self._refresh_item_table()
         fast, self._nav_fast = getattr(self, "_nav_fast", False), False
         was, self._sel_t = self.__dict__.get("_sel_t", 0.0), time.monotonic()
