@@ -22186,7 +22186,8 @@ def _keys_in_calendar(app, root, pump, iso, CU):
     assert app._date_filter is None, "再按一次拿掉"
     c.move(-1, grow=True)
     c.move(-1, grow=True)
-    assert c.chosen() == {iso(1), iso(2), iso(3)} and "20 筆" in c.info._lta_full, (c.chosen(), c.info._lta_full)
+    seen = {iso(k) for k in (1, 2, 3) if iso(k)[:7] == iso(3)[:7]}                # 月初跨到上個月：框得到的只有現在看的那個月，筆數照算三天
+    assert seen <= c.chosen() <= {iso(1), iso(2), iso(3)} and "20 筆" in c.info._lta_full, (c.chosen(), c.info._lta_full)
     c.enter()
     pump()
     assert app._date_filter == ("span", (iso(3), iso(1))) and len(tree.get_children()) == 20, "Shift＋方向鍵拉一段"
@@ -22365,7 +22366,12 @@ def _gui_one_size(app, root, pump, d):
         for w, h in ((W, H), (W - 260, H), (W, H - 140)):
             root.geometry(f"{w}x{h}")
             was_ = (app.plot_host.winfo_width(), app.plot_host.winfo_height())
-            pump(lambda: (root.winfo_width(), root.winfo_height()) == (w, h), "視窗變大小", extra=10)      # noqa: B023
+            for _k in range(150):                                              # 螢幕比較小的電腦（Mac、雲端的 Windows）：系統會自己把視窗改小一點，不一定剛好是這個大小
+                if (root.winfo_width(), root.winfo_height()) == (w, h):
+                    break
+                root.update()
+                time.sleep(0.01)
+            pump(extra=10)
             for _k in range(150):                                              # 圖的那一格晚一點才跟著變（舊的 Tk）；左邊的欄位先讓出來的時候可以不變
                 if (app.plot_host.winfo_width(), app.plot_host.winfo_height()) != was_:
                     break
