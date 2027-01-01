@@ -24,7 +24,7 @@ from ..core.registry import P, Result, analysis
 from ._common import load_view, near_T, to_float
 from ..core.common import fmt_T
 from ..analysis1d._common import crossed, dot
-from ..core import fridgelog as FL, gapless as GL, leftout as LO, limits as LM, measurement as M, oneway as OW, stylekey as SK, tpower as TP, wave as WV
+from ..core import fridgelog as FL, gapless as GL, hues as HU, leftout as LO, limits as LM, measurement as M, oneway as OW, stylekey as SK, tpower as TP, wave as WV
 from . import _izero as I0
 from . import _jumps as J
 from . import _average as AV
@@ -995,7 +995,7 @@ def _warm(items, p, progress):
       "圖例兩個溫度都寫；兩個溫度差很多的話，I⁺ + I⁻ 裡面會混進溫度造成的差"),
     P("jde_avg", "同樣條件重掃的平均", False, section="ΔI", shared=True, tip=AV.TIP),
     P("jde_align", "整條移了的先對齊再平均", False, section="ΔI", shared=True, active=lambda p: bool(p.get("jde_avg")), needs="勾了同樣條件重掃的平均", tip=AV.ALIGN),
-    P("jde_jump", "標出跳點", True, section="ΔI", tip="ΔI 那張圖上的細直線：Ic 一格就跳到另一個高度的磁場（藍 = I⁺、橘 = I⁻），淡色塊 = ΔI 因為兩頭各跳一次而高（低）一截的地方。選好幾個溫度時只寫在文字結果"),
+    P("jde_jump", "標出跳點", True, section="ΔI", tip="ΔI 那張圖上的細直線：Ic 一格就跳到另一個高度的磁場（紅 = I⁺、藍 = I⁻），淡色塊 = ΔI 因為兩頭各跳一次而高（低）一截的地方。選好幾個溫度時只寫在文字結果"),
     P("jde_band", "標出和 0 分不出來的範圍", True, section="ΔI", tip="I⁺ + I⁻（和 η）那張圖的灰色：校正後不到兩倍誤差，線落在裡面 = 看不出正負不一樣大。誤差 = 讀數的誤差、點和點之間的隨機跳動，取大的；兩張之間溫度飄掉的不在裡面。選好幾個溫度時每個磁場畫最大的那一個"),
     P("jde_onestep", "標出：只有一邊先跳的（淡色）", False, aux=True, shared=True, tip="有的磁場只有一個方向的電流先跳一小步，另一個方向直接整個跳上去：ΔI、I⁺ + I⁻、η 在那裡是兩種不同的跳變相減。勾了那幾段畫成淡色，Ic 那張把先跳的那一小步畫成空心點；"
       "不勾整條同一個顏色，文字結果照樣寫有幾個磁場。數字不變。想兩邊都用同一種：「用哪一個 Ic」改成主要跳上去的"),
@@ -1003,7 +1003,7 @@ def _warm(items, p, progress):
     P("jde_T", "加畫：ΔI、不對稱對溫度", False, aux=True, shared=True, tip="一個溫度一點：ΔI 的最大值、I⁺ + I⁻ 差最多的地方差多少。⇩ CSV 的 dI_by_T 一個溫度一列。要選兩個溫度以上"),
     P("jde_map", "加畫：不對稱的色圖（磁場 × 溫度）", False, aux=True, shared=True, tip="五個溫度以上才有：一個溫度一列，顏色 = I⁺ + I⁻（紅 = I⁺ 大、藍 = I⁻ 大、白 = 一樣大）；同時勾了「η 對磁場」，顏色就是 η。"
       "不對稱從幾 K 開始出現、最大的磁場有沒有隨溫度移，一張看完。只畫量到的溫度，不內插；灰色 = 沒有量"),
-    P("jde_jT", "加畫：跳點的磁場對溫度", False, aux=True, shared=True, tip="每個跳點在哪個磁場跳（▲ 變大、▼ 變小；藍 = I⁺、橘 = I⁻），同一個跳點用線接起來：直的往上 = 固定在同一個磁場，斜的 = 跟著溫度移。要選兩個溫度以上"),
+    P("jde_jT", "加畫：跳點的磁場對溫度", False, aux=True, shared=True, tip="每個跳點在哪個磁場跳（▲ 變大、▼ 變小；紅 = I⁺、藍 = I⁻），同一個跳點用線接起來：直的往上 = 固定在同一個磁場，斜的 = 跟著溫度移。要選兩個溫度以上"),
     P("jde_strict", "加畫：四張的嚴格檢查", False, aux=True, shared=True, tip="往上掃的 I⁺ 減掉往下掃的 I⁻（磁場反過來），另外兩張也一樣。在 0 附近來回 = 不對稱都是磁場造成的；一直在 0 的上面（下面）= 有不隨磁場反號的部分。要有往上、往下掃各一對"),
     P("jde_norm", "加畫：ΔI ÷ 最大", False, aux=True, shared=True, tip="每個溫度的 ΔI 除以自己的最大值，疊在一起比形狀：重疊 = 整條一起變小；不重疊 = 只有某一段磁場變小。要選兩個溫度以上"),
     *[q for q in T.trace_params() if q.key not in ("tr_by",)],
@@ -1059,7 +1059,7 @@ def diode(fig, items, p):
         names = [T.two_temps(*g) or n for g, n in zip(pairs, names)]
     lone = left_out(parts, pairs, by)                                        # v2.205.0：沒有配成對的也畫出來（以前直接不見：選 8 張只看得到 6 張）
     both_ = pairs + [(q, None) if q["side"] > 0 else (None, q) for q in lone]
-    cols = T.group_colors(both_, items) if many else ["#6d28d9"] + LONE_COLORS * (1 + len(lone) // len(LONE_COLORS))
+    cols = T.group_colors(both_, items) if many else [HU.DELTA] + LONE_COLORS * (1 + len(lone) // len(LONE_COLORS))
     warm_ = [q["it"].T for g in pairs for q in g if q["it"].T is not None]
     alone = [f"run {AV.who(q)}" if q["it"].T is None or warm_ and all(near_T(q["it"].T, t) for t in warm_) else fmt_T(q["it"].T) for q in lone]
     runs = [" / ".join(dict.fromkeys(AV.who(q) for q in g)) for g in pairs]
@@ -1175,7 +1175,7 @@ def diode(fig, items, p):
     for i in ok:
         q = got[i]
         w = np.array(read_at(q, [x * ss for x in at]), float)
-        for one, y, dots, name, c_ in ((axw, q["w"], w[:, 0] + w[:, 1], "ΔI = I⁺ − I⁻", "#0f766e"), (axd, q["d"], w[:, 2], "I⁺ + I⁻", "#6d28d9")):
+        for one, y, dots, name, c_ in ((axw, q["w"], w[:, 0] + w[:, 1], "ΔI = I⁺ − I⁻", HU.DELTA), (axd, q["d"], w[:, 2], "I⁺ + I⁻", HU.ODD)):
             col = cols[i] if many else c_
             ln = faded(one, q["B"] / ss, y / fs, alone_[i], hole[i], color=col, lw=1.3, label=tagged[i] if many else f"{name}　run {runs[i]}")
             pts += clickable(one, ln, i, y / fs)
@@ -1193,7 +1193,7 @@ def diode(fig, items, p):
         if two_ is None:
             continue
         near_ = np.convolve(two_["on"], [1, 1, 1], "same") > 0                # 多畫旁邊一點，線才接得起來
-        for one, key, c_ in ((axw, "w", "#0f766e"), (axd, "d", "#6d28d9")):
+        for one, key, c_ in ((axw, "w", HU.DELTA), (axd, "d", HU.ODD)):
             one.plot(got[i]["B"] / ss, np.where(near_, two_[key], np.nan) / fs, ls=(0, (1, 1.3)), lw=1.2, color=cols[i] if many else c_, gid="nohover", label="_nolegend_" if told_two else f"細點線：用{SM.SHORT[1 if two_['use'] == 2 else 2]}")
         told_two = True
     band = bool(p.get("jde_band", True))
@@ -1202,7 +1202,7 @@ def diode(fig, items, p):
     if not many and p.get("jde_jump", True):
         q = got[ok[0]]
         for a_, b_, _d, _wa, _wb in q["blocks"][:2]:
-            axw.axvspan(a_ / ss, b_ / ss, color="#0f766e", alpha=0.08, lw=0, gid="nohover")
+            axw.axvspan(a_ / ss, b_ / ss, color=HU.DELTA, alpha=0.08, lw=0, gid="nohover")
         for side, xs_ in ((1, q["up"]), (-1, q["down"])):
             for k, (x_, _d) in enumerate(xs_):
                 axw.axvline(x_ / ss, ymax=0.16, color=T.COL[side], lw=1.1, alpha=0.75, gid="nohover", label="_nolegend_" if k else ("I⁺" if side > 0 else "I⁻") + " 的跳點")
@@ -1249,13 +1249,13 @@ def diode(fig, items, p):
     lines_T = {who: J.follow([(q["T"], q[k_]) for q in steps], max(2.5 * grid, 0.03 * span)) for who, k_ in (("I⁺", "up"), ("I⁻", "down"))} if steps else {}
     if hot:
         axt = extra()
-        for y, col, mk, name in ((lambda q: np.nanmax(q["w"]), "#0f766e", "o", "ΔI 最大"), (lambda q: np.nanmax(np.abs(q["d"])), "#6d28d9", "s", "I⁺ + I⁻ 差最多")):
+        for y, col, mk, name in ((lambda q: np.nanmax(q["w"]), HU.DELTA, "o", "ΔI 最大"), (lambda q: np.nanmax(np.abs(q["d"])), HU.ODD, "s", "I⁺ + I⁻ 差最多")):
             axt.plot([xs[i] for i in ok], [y(got[i]) / fs for i in ok], "-", marker=mk, color=col, ms=5, lw=1.2, label=name)
         w3 = np.array([widest(got[i]) for i in ok]) / fs                          # 校正後的範圍：誤差線（偏一邊 = 標在跳起來的前一點）
-        axt.errorbar([xs[i] for i in ok], w3[:, 0], yerr=[np.maximum(w3[:, 0] - w3[:, 1] + w3[:, 2], 0), np.maximum(w3[:, 1] + w3[:, 2] - w3[:, 0], 0)], fmt="none", ecolor="#0f766e", elinewidth=1.1, capsize=3, label="_nolegend_")
+        axt.errorbar([xs[i] for i in ok], w3[:, 0], yerr=[np.maximum(w3[:, 0] - w3[:, 1] + w3[:, 2], 0), np.maximum(w3[:, 1] + w3[:, 2] - w3[:, 0], 0)], fmt="none", ecolor=HU.DELTA, elinewidth=1.1, capsize=3, label="_nolegend_")
         far_ = [int(np.nanargmax(np.abs(got[i]["d"]))) for i in ok]              # 不對稱也一樣：校正後的範圍（v2.192.0）
         w4 = np.array([(abs(got[i]["d"][k]), abs(got[i]["dc"][k]), got[i]["we"][k]) for i, k in zip(ok, far_)]) / fs
-        axt.errorbar([xs[i] for i in ok], w4[:, 0], yerr=[np.maximum(w4[:, 0] - w4[:, 1] + w4[:, 2], 0), np.maximum(w4[:, 1] + w4[:, 2] - w4[:, 0], 0)], fmt="none", ecolor="#6d28d9", elinewidth=1.1, capsize=3, label="_nolegend_")
+        axt.errorbar([xs[i] for i in ok], w4[:, 0], yerr=[np.maximum(w4[:, 0] - w4[:, 1] + w4[:, 2], 0), np.maximum(w4[:, 1] + w4[:, 2] - w4[:, 0], 0)], fmt="none", ecolor=HU.ODD, elinewidth=1.1, capsize=3, label="_nolegend_")
         axt.set_ylim(0, 1.2 * max(np.nanmax(got[i]["w"]) for i in ok) / fs)
         axt.set_xlabel("T (K)")
         axt.set_ylabel(f"電流 ({unit})" if unit else "電流")
@@ -1290,7 +1290,7 @@ def diode(fig, items, p):
         axr.axhline(0, color="0.6", lw=0.9, gid="nohover")
         for k, (i, j, r) in enumerate(fours[:3]):
             for (b_, d_, a_, n_), dash in zip(((got[i]["B"], r["D"][0], i, j), (got[j]["B"], r["D"][1], j, i)), ("-", "--")):
-                axr.plot(b_ / ss, d_ / fs, dash, color=cols[i] if len(fours) > 1 else "#0f766e" if dash == "-" else "#d97706", lw=1.1, label=f"{T.WAY[T.group_way(pairs[a_])]}的 I⁺ − {T.WAY[T.group_way(pairs[n_])]}的 I⁻（run {pairs[a_][0]['run']} / {pairs[n_][1]['run']}）")
+                axr.plot(b_ / ss, d_ / fs, dash, color=cols[i] if len(fours) > 1 else HU.DELTA, lw=1.1, label=f"{T.WAY[T.group_way(pairs[a_])]}的 I⁺ − {T.WAY[T.group_way(pairs[n_])]}的 I⁻（run {pairs[a_][0]['run']} / {pairs[n_][1]['run']}）")
             if r["kind"] == "real":
                 axr.axhline(r["mean"] / fs, color="#b91c1c", lw=1.0, ls=":", gid="nohover")
         axr.set_xlabel(v0.s_label)

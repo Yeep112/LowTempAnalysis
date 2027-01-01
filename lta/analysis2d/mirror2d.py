@@ -12,6 +12,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import evenout as EO
+from ..core import hues as HU
 from ..core import fridgelog as FL
 from ..core import gapless as GL
 from ..core import izero as IZ
@@ -231,16 +232,16 @@ def mirror2d(fig, items, p):
     ax.legend(fontsize=7, loc="lower right")
 
     far = {s_: LM.past(it_, p, s_, bs * v.s_scale + v.origin) for it_, s_ in ((ip, 1), (in_, -1))}
-    lp, = ax2.plot(*GL.join(bs, Icp / cs, stop=far[1]), "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])      # 少幾個磁場：線接到下一點（v2.216.0）
-    see_both(lp, ax2.plot(*GL.join(bs, Icn / cs, stop=far[-1]), "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])[0])
+    lp, = ax2.plot(*GL.join(bs, Icp / cs, stop=far[1]), "o-", ms=3, lw=1.2, color=HU.PLUS, label="Ic⁺" + tag[1])      # 少幾個磁場：線接到下一點（v2.216.0）
+    see_both(lp, ax2.plot(*GL.join(bs, Icn / cs, stop=far[-1]), "s-", ms=3, lw=1.2, color=HU.MINUS, label="|Ic⁻|" + tag[-1])[0])
     for it_, s_ in ((ip, 1), (in_, -1)):                                    # 電流沒掃到 Ic 的磁場（v2.206.0）
-        LM.arrows(ax2, it_, p, v.s_scale, cs, {s_: "C0" if s_ > 0 else "C1"}, origin=v.origin, label=s_ > 0)
+        LM.arrows(ax2, it_, p, v.s_scale, cs, {s_: HU.SIGN[1 if s_ > 0 else -1]}, origin=v.origin, label=s_ > 0)
     extra = {}
     for q in _levels(p.get("steps_mV")):
         a, b = (np.array([switching_current(g, sg * V[k] if odd else V[k], q * 1e-3) for k in range(len(B))], float) for sg, V in ((1, Vp), (-1, Vn)))
         extra[q] = (a, b)
-        ax2.plot(bs, a / cs, "-", lw=1, color="C0", alpha=0.55, label=f"到 {q:g} mV")
-        ax2.plot(bs, b / cs, "-", lw=1, color="C1", alpha=0.55, label="_nolegend_")
+        ax2.plot(bs, a / cs, "-", lw=1, color=HU.PLUS, alpha=0.55, label=f"到 {q:g} mV")
+        ax2.plot(bs, b / cs, "-", lw=1, color=HU.MINUS, alpha=0.55, label="_nolegend_")
         if np.isfinite(a - b).any():
             lines.append(f"電壓到 {q:g} mV：正、負平均 {fmt_current(np.nanmean(a))}、{fmt_current(np.nanmean(b))}，平均差 {RE.signed(np.nanmean(RE.minus(a, b)) / cs)} {cu}")
     d, s = RE.minus(Icp, Icn), Icp + Icn
@@ -257,7 +258,7 @@ def mirror2d(fig, items, p):
             from .ic_trace import pm
             b0 = fl["B0"] / v.s_scale
             c0 = " ± ".join(pm(b0, max(fl["err"] / v.s_scale, 1e-6))[:2])      # 中心也寫 ±（v2.213.0；寫法和「描出隨磁場變的 Ic」一樣）
-            ax2.plot(bs, fl["curve"] / cs, "--", lw=1.3, color="0.35", label=f"|Ic⁻|{tag[-1]}，B 反過來")
+            ax2.plot(bs, fl["curve"] / cs, "--", lw=1.3, color=HU.MINUS, label=f"|Ic⁻|{tag[-1]}，B 反過來")
             ax3.axvline(b0, color="0.6", lw=0.9, ls=":", gid="nohover")
             r, q = fl["rms"], fl["plain"]
             if q <= 1.5 * step:
@@ -277,7 +278,7 @@ def mirror2d(fig, items, p):
     ax2.set_ylabel(f"Ic ({cu})")
     ax2.legend(fontsize=7)
     ax2.tick_params(labelbottom=False)
-    ax3.plot(*GL.join(bs, eta, stop=far[1] | far[-1]), "o-", ms=3, lw=1.1, color="C3")
+    ax3.plot(*GL.join(bs, eta, stop=far[1] | far[-1]), "o-", ms=3, lw=1.1, color=HU.ODD)
     ax3.axhline(0, color="0.6", lw=0.8, gid="nohover")
     ax3.set_ylabel("η (%)")
     ax3.set_xlabel(v.s_label)

@@ -6,6 +6,7 @@ import re
 
 import numpy as np
 
+from ..core import hues as HU
 from ..core import numparse
 from ..core import peakwidth as PW
 from ..core.measurement import si_scale
@@ -18,7 +19,7 @@ VIEWS = ["曲線標出半高寬 + 關係圖", "只看關係圖", "只看曲線�
 AXES = ["橫軸溫度、縱軸半高寬", "橫軸半高寬、縱軸溫度"]
 SIDES = ["正的那一邊", "負的那一邊", "兩邊都量"]
 JOIN = ["畫在一起（兩條線）", "分開兩張圖"]
-SIDE_COLORS = {1: "#c2410c", -1: "#1d4ed8"}          # 兩邊一起比較時：正 = 橘紅、負 = 藍
+SIDE_COLORS = HU.SIGN                                 # 兩邊一起比較時：正、負的顏色（全部的頁面同一套）
 PEAK_COLORS = ["#c2410c", "#1d4ed8", "#15803d", "#7e22ce", "#b45309", "#0e7490"]     # 框了好幾個峰：一個峰一個顏色（對面那一邊同色、方塊、虛線）
 MAX_PEAKS = 6
 RULES = ["最靠近 0 的明顯峰（跟著溫度追）", "範圍裡最高的峰"]
@@ -49,7 +50,7 @@ PARAMS = [
       tip="橫軸（電流或電壓）是正的那邊（I > 0）、負的那邊（I < 0），或兩邊都量、各自一條線"),
     P("join", "兩邊的關係圖", JOIN[0], JOIN, active=lambda p: p.get("side") == SIDES[2] and p.get("view") != VIEWS[2] and not _framed(p),
       needs="「量哪一邊」選兩邊都量（框了峰就都畫在一起）",
-      tip="畫在一起：I > 0 是橘紅圓點、I < 0 是藍色方塊，直接比；分開：各自一張，看得清楚各自的變化"),
+      tip="畫在一起：I > 0 是紅色圓點、I < 0 是藍色方塊，直接比；分開：各自一張，看得清楚各自的變化"),
     P("rule", "挑哪一個峰", RULES[0], RULES, active=lambda p: not _framed(p), needs=_AUTO,
       tip="一筆裡常有好幾個峰。「最靠近 0」：最低溫挑最靠近 0 的，其他溫度挑離上一個溫度最近的；"
           "「最高的」：每一筆都挑範圍裡最高的。要量別的峰（例如靠近 0、很矮的那幾個）→ 用上面的「要比的峰」框起來"),
@@ -190,7 +191,7 @@ class Group:
 
 
 def style_of(G, groups):
-    """(顏色, 點的形狀, 線型)。只有正負兩邊 → 橘紅圓點、藍色方塊（和以前一樣）；框了好幾個峰 → 一個峰一個顏色，負的那一邊方塊、虛線。"""
+    """(顏色, 點的形狀, 線型)。只有正負兩邊 → 正的圓點、負的方塊（顏色在 core/hues.py）；框了好幾個峰 → 一個峰一個顏色，負的那一邊方塊、虛線。"""
     many = len({g.pair for g in groups if g.target}) > 1
     mk = "o" if G.side > 0 else "s"
     if many:

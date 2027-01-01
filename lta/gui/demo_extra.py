@@ -91,4 +91,13 @@ def add_all(add, rng):
     out["switch"] = [add("IV switch", f"IV_switch_{CONTACTS}, demo, T_0.05K, By_1mT",
                          [("count", "", []), ("appl_current", "A", ["count"]), ("meas_voltage_K2", "V", ["count"])],
                          ["count", "appl_current", "meas_voltage_K2"], np.column_stack([np.arange(seg.size, dtype=float), seg * 7e-7, V]))]
+    # 同一個接面的 IV（v2.223.0）：0 → ±I 往外掃、往回走各一筆，正、負磁場各一組（大的那一邊對調）；往回走到 0.35 μA 才變回超導
+    out["jde"], x = [], np.linspace(0, 1.3e-6, 131)
+    for b in (1, -1):
+        for s in (1, -1):
+            ic = 0.9e-6 if s == b else 0.5e-6
+            for i, hot, tail in ((x, x > ic, f"I_0_I{'+' if s > 0 else '-'}"), (x[::-1], x[::-1] > 0.35e-6, f"I_I{'+' if s > 0 else '-'}_0")):
+                v = s * 180.0 * np.sqrt(np.maximum(i ** 2 - 0.3e-6 ** 2, 0)) * hot + rng.normal(0, 1e-6, i.size)
+                out["jde"].append(add("IV", f"IV_{CONTACTS}, demo, T_0.05K, By_{b}mT, {tail}", [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])],
+                                      ["appl_current", "meas_voltage_K2"], np.column_stack([s * i, v])))
     return out

@@ -9,6 +9,7 @@ import threading
 from collections import OrderedDict
 
 import numpy as np
+from ..core import hues as HU
 from ..core.lazy import median_filter
 
 from ..core.leftout import said
@@ -16,7 +17,7 @@ from ..core.registry import P, Result, analysis, item_value
 from ..core.common import clean_sort, derivative, linearize_edges
 from ._common import parse_T_table, parse_ranges, patch_regions
 
-NEG_COLOR, POS_COLOR = "#2563eb", "#16a34a"
+NEG_COLOR, POS_COLOR = HU.MINUS, HU.PLUS
 NAME = "線性化 dV/dI（兩側直線取代雜訊）"
 STORE = NAME        # 轉折點追蹤、Ic 擬合用 store=STORE 共用這裡的 edge 與逐筆設定
 

@@ -14,6 +14,7 @@ import numpy as np
 
 from ..core import bulkline as BL
 from ..core.common import fmt_T
+from ..core import hues as HU
 from ..core import leftout as LO
 from ..core import measurement as M
 from ..core import ridge as RD
@@ -288,9 +289,9 @@ def _versus_T(ax, rows, fs, unit, cross):
         if not one:
             continue
         t = [r[0] for r in one]
-        ax.plot(t, [r[1] / fs for r in one], "o" + dash, color="#2563eb", ms=5, label="接面最大" + tag)
+        ax.plot(t, [r[1] / fs for r in one], "o" + dash, color=HU.JUNCTION, ms=5, label="接面最大" + tag)
         for k in range(max(len(r[2]) for r in one)):
-            ax.plot(t, [r[2][k] / fs if len(r[2]) > k else np.nan for r in one], "s" + (":" if side > 0 else "--"), color="#d97706", ms=4.5, alpha=1 - 0.25 * k,
+            ax.plot(t, [r[2][k] / fs if len(r[2]) > k else np.nan for r in one], "s" + (":" if side > 0 else "--"), color=HU.BULK, ms=4.5, alpha=1 - 0.25 * k,
                     label=f"bulk 第 {k + 1} 條" + tag)
     for x in sorted({round(c[3], 3) for c in cross})[:2]:
         ax.axvline(x, color="0.55", lw=0.9, ls=":", gid="nohover")

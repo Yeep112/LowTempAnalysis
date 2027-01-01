@@ -2145,9 +2145,18 @@ def check_square_gui():
     from . import gui as G
     from . import square_ui as SU
     assert SU.pasted("T_K      = 1.9\nB_mT     = -2.5      # 走磁場那一格寫 at(-2.5)；對照那一筆 at(1.9)\nI_b      = 301e-6      # 264 ~ 338") == {"amp": "301u", "fields": "-2.5, 1.9", "T": "1.9"}
-    assert SU.pasted("別的東西") == {}
+    assert SU.pasted("jde.this(\n    T     = 1.9,         # 溫度\n    plus  = 1.9,  # 對照\n    minus = -2.5,\n    I_b   = 301e-6,\n)") == {"amp": "301u", "fields": "-2.5, 1.9", "T": "1.9"}
+    assert SU.pasted("    plus  = None, # 記得填\n    minus = -2.5,\n    T = 0.0,") == {"fields": "-2.5"} and SU.pasted("別的東西") == {}
     eng, bk = _sim_engine()
-    eng.sleep = lambda s: time.sleep(min(s, 0.1) * 0.01)
+    owed = [0.0]
+
+    def nap(s):
+        """每次該等的累積到 20 ms 才真的睡：Windows 一睡至少 16 ms，幾千次小睡會變成一分多鐘（v2.222.0 雲端 Windows 3.9 就是這樣超過 90 秒）。"""
+        owed[0] += min(s, 0.1) * 0.01
+        if owed[0] >= 0.02:
+            time.sleep(owed[0])
+            owed[0] = 0.0
+    eng.sleep = nap
     bk.temp_tau = 1e-9
     bk.go_to_temp(1.5)
     srv = E.Server(eng)
@@ -2190,16 +2199,24 @@ def check_square_gui():
         put(dlg, fields="-2.5, 1.8", top="450u", label="I+_1, V+_2, V-_3, I-_4")      # 超過模擬的上限：不能排，notebook 可以存
         assert dlg.btn.instate(["disabled"]) and dlg.btn_nb.instate(["!disabled"]) and "不能排" in dlg.msg.cget("text") and dlg.apply() == 0, dlg.msg.cget("text")
         got = dlg.save_notebook(os.path.join(d, "方波.ipynb"))
-        with open(got, encoding="utf-8") as f:
-            assert "450e-6" in f.read()
+        from . import square_nb as NB
+        side = os.path.join(d, NB.PROGRAM)
+        with open(got, encoding="utf-8") as f, open(side, encoding="utf-8") as g:
+            assert "450e-6" in f.read() and g.read() == NB.program()
+        with open(side, "a", encoding="utf-8") as g:                                     # 他自己改過的程式：不蓋掉，改名留著
+            g.write("# mine\n")
+        dlg.save_notebook(got)
+        kept = [n for n in os.listdir(d) if "舊的" in n]
+        assert len(kept) == 1 and kept[0] in dlg.msg.cget("text") and NB.version() in kept[0] and dlg.save_notebook(got) and [n for n in os.listdir(d) if "舊的" in n] == kept, (kept, dlg.msg.cget("text"))
         put(dlg, top="abc")
         assert "不是數字" in dlg.msg.cget("text") and dlg.save_notebook(os.path.join(d, "x.ipynb")) is None
-        put(dlg, fields="1.8, 0.3", top="5u", step="0.1u", ivs="1", cycles="2")
+        put(dlg, fields="1.8, 0.3", top="5u", step="0.1u", ivs="1", cycles="2", n_plus="6", n_minus="3")
+        assert "+6／−3 次 × 2 輪" in dlg.box.get(0)
         assert dlg.btn.instate(["!disabled"]) and dlg.box.size() == 2 and dlg.apply() == 1 and not dlg.win.winfo_exists(), dlg.msg.cget("text")
         q = eng.queue[-1]
         sp.edit_queued(q["id"])
         put(sp.square, cycles="3")
-        assert sp.square.ent["ivs"].get() == "1" and sp.square.ent["step"].get() == "0.1u" and sp.square.apply() == 1 and eng.queue[-1]["spec"]["cycles"] == 3 and len(eng.queue) == 1, eng.queue
+        assert sp.square.ent["ivs"].get() == "1" and sp.square.ent["step"].get() == "0.1u" and sp.square.apply() == 1 and eng.queue[-1]["spec"]["cycles"] == 3 and (eng.queue[-1]["spec"]["n_plus"], eng.queue[-1]["spec"]["n_minus"]) == (6, 3) and len(eng.queue) == 1, eng.queue
         con._call("queue_start")
         assert until(lambda: eng.state == "idle" and eng.result and not eng.queue, 90), (eng.state, eng.error)
         r = eng.result
@@ -2248,7 +2265,7 @@ def check_square():
             return eng, bk
         eng, bk = setup()
         base = {"template": "square", "sweep": "I", "field": "By", "read": "V", "top": 5e-6, "fields": [(-2.5e-3, -0.5e-3), 1.8e-3], "from": -8e-3, "find_step": 0.25e-3,
-                "cycles": 3, "points": 4, "ivs": 2, "step": 1e-7, "label": "I+_1, V+_2, V-_3, I-_4", "folder": d}
+                "cycles": 3, "n_plus": 5, "n_minus": 3, "ivs": 2, "step": 1e-7, "label": "I+_1, V+_2, V-_3, I-_4", "folder": d}
         plan = eng.plan_sweep(base)
         assert plan["dim"] == 1 and plan["points"] > 500 and "找" in plan["name"] and plan["db"], plan
         where, old = [], bk.set
@@ -2271,8 +2288,11 @@ def check_square():
         from ..core.db import QDB
         db = QDB(r["db"])
         got = {i.run_id: i for i in db.runs()}
-        iv = [i for i in got.values() if "I_0_I" in i.exp_name]
-        assert len(iv) == 8 and all(i.T_K == 1.5 and "By_" in i.exp_name for i in iv), ("每個磁場正負各 2 次，溫度、磁場認得出來", [(i.exp_name, i.T_K) for i in iv])
+        iv = [i for i in got.values() if i.kind == "IV" or "I_0_I" in i.exp_name or "_0" == i.exp_name[-2:]]
+        assert len(iv) == 16 and all(i.T_K == 1.5 and "By_" in i.exp_name for i in iv), ("每個磁場正負各 2 次、往外往回各一筆，溫度、磁場認得出來", [(i.exp_name, i.T_K) for i in iv])
+        ends_ = {t: [db.load(i.run_id).data["appl_current"][[0, -1]] for i in iv if i.exp_name.endswith(t)] for t in ("I_0_I+", "I_I+_0", "I_0_I-", "I_I-_0")}
+        assert all(len(v) == 4 for v in ends_.values()) and all(a[0] == 0 < a[1] for a in ends_["I_0_I+"]) and all(a[1] == 0 < a[0] for a in ends_["I_I+_0"]) \
+            and all(a[1] < 0 == a[0] for a in ends_["I_0_I-"]) and all(a[0] < 0 == a[1] for a in ends_["I_I-_0"]), ends_
         assert min(i.run_id for i in iv) > r["runs"][0], "掃 IV 會改變狀態：方波量完才掃"
         maps = [i for i in got.values() if i.exp_name.startswith("switch_map")]
         assert len(maps) == 1 and set(db.load(maps[0].run_id).data) >= {"V_plus", "V_minus"}, maps
@@ -2286,8 +2306,18 @@ def check_square():
             on = 1 if ic(B, 1) < ic(B, -1) else -1
             lo, hi = sorted((ic(B, 1), ic(B, -1)))
             use = float(max(amp))
-            assert len(amp) == 24 and lo < use < hi and abs(use - 0.5 * (lo + hi)) < 0.15 * (hi - lo), (run, lo, hi, use)
+            assert len(amp) == 24 and [int(sum(amp > 0)), int(sum(amp < 0))] == [15, 9] and lo < use < hi and abs(use - 0.5 * (lo + hi)) < 0.15 * (hi - lo), (run, lo, hi, use)
             assert all((abs(x) > 1e-6) == ((i > 0) == (on > 0)) for i, x in zip(amp, v)), (run, on)
+        # 量到的四筆 × 2 次直接拿去分析頁「超導二極體的 IV」：I_c±、效率和公式一樣，兩個磁場大的那一邊對調
+        from ..analysis1d import jde_iv as J
+        from ..core.registry import Item
+        from ..selftest import _run_page
+        res = _run_page(J.NAME, [Item(db.load(i.run_id), str(i.run_id), "C0") for i in iv])
+        rows_ = {round(1e3 * x[1], 2): x for x in res.export["jde"][1]}
+        for B in (found, 1.8e-3):
+            x = rows_[round(1e3 * B, 2)]
+            assert abs(x[2] - ic(B, 1)) < 1.5e-7 and abs(x[4] - ic(B, -1)) < 1.5e-7 and x[6] != "" and x[10] * (ic(B, 1) - ic(B, -1)) > 0, (x, ic(B, 1), ic(B, -1))
+        assert "也對調" in res.text, res.text
         # 不量的情形：兩邊一樣大（中心）、電流不夠大、磁場沒到
         eng, bk = setup()
         eng.start_sweep(dict(base, fields=[0.3e-3], **{"from": None}), wait=True)
@@ -2353,16 +2383,26 @@ def check_square():
         # notebook：每一格讀得懂、數字照填的、不寫死別的名稱
         sp = SQ.check({"outputs": {"I": {"kind": "current", "max_abs": 1}, "By": {"kind": "field", "max_abs": 1}}, "readings": {"V": {"unit": "V"}}},
                       dict(base, top=4.5e-4, amp=3e-4, start=2e-4, step=5e-6, folder=""))
-        text = NB.build(sp, "my_src, meas_voltage_K9, magnet_z.field", 1.9)
-        cells = json.loads(text)["cells"]
-        code = ["".join(c["source"]) for c in cells if c["cell_type"] == "code"]
+        text, ver = NB.build(sp, "my_src, meas_voltage_K9, magnet_z.field", 1.9), NB.version()
+        code = ["".join(c["source"]) for c in json.loads(text)["cells"] if c["cell_type"] == "code"]
+        assert re.fullmatch(r"V\d+", ver) and all(c.startswith(f"# ━━━━━ {ver} ━━━━━ ") for c in code) and f'jde.VERSION != "{ver}"' in code[0], "每一格都寫第幾版，旁邊的程式不是同一版會停"
+        prog = ast.parse(NB.program())
+        sig = {f.name: {a.arg for a in f.args.args} for f in prog.body if isinstance(f, ast.FunctionDef)}
+        called = {}
         for c in code:
-            ast.parse(c)
-        vals = {m.group(1): m.group(2) for m in re.finditer(r"(?m)^(\w+)\s*= ([^#\n]+?)\s*(?:#|$)", code[0])}
-        assert len(code) == 9 and vals["I_MAX"] == "450e-6" and vals["I_b"] == "300e-6" and vals["T_K"] == "1.9" and vals["B_FROM"] == "-8" and float(vals["B_TOP"]) > 8, vals
-        assert vals["I_WASH"] == "None" and vals["FINE_FROM"] == "200e-6" and vals["STEP"] == "5e-6" and "find(-2.5, -0.5, 0.25)" in code[2] and "\nat(1.8)" in code[5] and code[4].endswith("\niv_loop()") and code[-1].endswith("\npaper(None)") and "my_src, meas_voltage_K9, _find_field()" in code[1] and "magnet_z.field()" in code[1] and "Bz_" in code[1]
-        assert all(c.startswith(f"# ━━━━━ {NB.VERSION} ━━━━━ ") for c in code) and f'CODE = "{NB.VERSION}"' in code[1] and all(f'get("CODE") != "{NB.VERSION}"' in c for c in code[2:]), "每一格都寫第幾版，複製到舊的會停"
-        assert not re.search(r"@[A-Z]+@", text) and "magnet_y" not in text
+            for n_ in ast.walk(ast.parse(c)):
+                if isinstance(n_, ast.Call) and isinstance(n_.func, ast.Attribute) and getattr(n_.func.value, "id", "") == "jde":
+                    assert {k.arg for k in n_.keywords} <= sig[n_.func.attr], (n_.func.attr, [k.arg for k in n_.keywords])      # 程式真的有這個參數
+                    called.setdefault(n_.func.attr, []).append({k.arg: ast.unparse(k.value) for k in n_.keywords})
+        one, two = called["sample"][0], called["this"][0]
+        assert len(code) == 5 and len(called["run"]) == 1 and (one["src"], one["volt"], one["field"]) == ("my_src", "meas_voltage_K9", "magnet_z.field") and "magnet_y" not in text, called
+        assert float(one["I_max"]) == 4.5e-4 and one["I_wash"] == "None" and one["B_from"] == "-8" and float(one["B_max"]) > 8 and float(two["I_b"]) == 3e-4 and two["T"] == "1.9", (one, two)
+        assert two["plus"] == "1.8" and two["minus"] == "(-2.5, -0.5)" and two["step"] == "0.25" and (two["n_plus"], two["n_minus"], two["cycles"], two["ivs"]) == ("5", "3", "3", "2"), two
+        assert NB.rounds([1e-3, 2e-3, (-3e-3, -1e-3)]) == [(1e-3, (-3e-3, -1e-3)), (2e-3, None)] and NB.build(dict(sp, fields=[1e-3, 2e-3, -1e-3])).count("jde.this(") == 2, "同一邊兩個磁場：分兩次"
+        old = dict(base, points=7)
+        old.pop("n_plus"), old.pop("n_minus")
+        again = SQ.check({"outputs": {"I": {"kind": "current", "max_abs": 1}, "By": {"kind": "field", "max_abs": 1}}, "readings": {"V": {"unit": "V"}}}, old)
+        assert (again["n_plus"], again["n_minus"]) == (7, 7), "v2.222.0 排的：兩邊共用 points"
         for bad in ("a, b", "a b, c, d", "a, b, c()"):
             try:
                 NB.names(bad)

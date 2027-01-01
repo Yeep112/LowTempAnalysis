@@ -16,6 +16,7 @@ from ..core import measurement as M
 from ..core import beside as BS
 from ..core import bulkline as BL
 from ..core import evenout as EO
+from ..core import hues as HU
 from ..core import fridgelog as FL
 from ..core import gapless as GL
 from ..core import ridge as RD
@@ -41,7 +42,7 @@ NAME = "描出隨磁場變的 Ic（正負疊在一起）"
 BY = ["兩種都畫（dV/dI 的峰、原始的 V）", "只照 dV/dI 的峰（亮線）", "只照原始的 V（剛離開零電壓）"]
 LIGHT = "照描到的線（暗的那一段也看得到）"
 KINDS = {"d": "照 dV/dI 的峰", "v": "照原始的 V"}
-COL = {1: "#2563eb", -1: "#f59e0b"}
+COL = HU.SIGN                                             # +I、−I 的顏色：全部的頁面同一套（core/hues.py，v2.223.0）
 SIDE_KEY = {1: "I > 0", -1: "I < 0 翻成正的"}
 FIND, FIX, SHADE, SIZE = "描線（怎麼找）", "手動修正", "色階", "接面的大小（Ic·R_N）"
 ONSET = ["主要跳上去的地方（整張圖一起看，不亂跳）", "剛離開零電壓（一個磁場一個磁場看）"]
@@ -2033,7 +2034,7 @@ def ic_trace(fig, items, p):
         export["two_Ic"] = both_kinds
     if more:
         export["Ic_eta"] = _eta_panel(fig.add_subplot(gs[1, whole], sharex=first), [groups[i] for i in full], [names[i] for i in full],
-                                      [cols[i] for i in full] if many else ["#7c3aed"], want[0], ss, fs, v0.s_label, unit)
+                                      [cols[i] for i in full] if many else [HU.DELTA], want[0], ss, fs, v0.s_label, unit)
     if wob:
         told, export["Ic_sigma"] = _sigma_panel(fig.add_subplot(gs[1 + more, whole]), groups, xs, names, "v" if "v" in want else want[0], fs, unit)
         lines += ["", *told]

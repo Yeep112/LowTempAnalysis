@@ -11,6 +11,7 @@ import numpy as np
 
 from ..core.common import word_ink
 from ..core.measurement import is_field
+from ..core import hues as HU
 from ..core import oneway as OW
 from ..core.registry import Result, sharp
 from . import _izero as I0
@@ -114,6 +115,9 @@ def lines_of(data, negative=True):
             lab = str(d["it"].label)
             out.append(dict(d=d, side=s, run=d["it"].run_id, x=d["x"] * d["v"].s_scale / s0, y=np.abs(d[s]) + s * d["off"], color=d["it"].color, both=both,
                             name=f"{SIDE[s]}　{lab}" if both or f"I {'>' if s > 0 else '<'} 0" not in lab else lab))
+    if len(out) == 2 and {q["side"] for q in out} == {1, -1}:                # 只有一對正負：+I、−I 的顏色（core/hues.py）；好幾筆的顏色是「哪一筆」
+        for q in out:
+            q["color"] = HU.SIGN[q["side"]]
     return out
 
 

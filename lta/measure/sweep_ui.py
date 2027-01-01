@@ -1445,12 +1445,22 @@ class SweepPanel:
             ys = self.ys.get(yk) or []
             n = min(len(self.xs), len(ys))
             self.line.set_data(self.xs[:n], ys[:n])
+            self.line.set_color(self.hue(yk, self.xs[:n], m.get("xunit")))
             self.ax.relim()
             self.ax.autoscale_view()
             self.eng_axis(self.ax.yaxis, yu, yk)                 # v2.112.0：刻度寫 2 µA、4 mV（跟分析頁一樣好讀），不再是 1e-6
         self.eng_axis(self.ax.xaxis, m.get("xunit", ""), m.get("xname") or "")
         self.ax.set_title(self.title(), fontsize=9)
         self.canvas.draw_idle()
+
+    @staticmethod
+    def hue(yk, xs, unit):
+        """即時那條線的顏色：只掃正的電流 = +I 的顏色、只掃負的 = −I 的（和分析頁同一套，core/hues.py）；兩邊都掃、不是電流 → 主題的。"""
+        side = {"V_plus": 1, "V_minus": -1}.get(yk, 0)
+        if not side and unit == "A" and xs:
+            lo, hi = min(xs), max(xs)
+            side = 1 if lo >= 0 < hi else -1 if hi <= 0 > lo else 0
+        return LK.sign(side) if side else LK.c("plot1")
 
     @staticmethod
     def eng_axis(axis, unit, name=None):

@@ -11,16 +11,16 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import hues as HU
 from ..core import oneway as OW
 from ..core import pipeline as PL
 from ..core import wave as WV
 from ..core.leftout import said
 from ..core.registry import P, Result, analysis, sharp
 from ..analysis2d import _izero as I0
-from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
+from ._common import axis_scale, break_jumps, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
-RED, BLUE = "#c0392b", "#2b7bba"                                             # 標方波的時候：正的一種顏色、負的一種顏色
 LEGS = ["自動（兩邊都有往外掃的就只比往外）", "往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）", "全部"]
 FLIP = ["自動", "X、Y 都變號（V 對 I）", "只有 X 變號（dV/dI、電阻）"]
 
@@ -242,7 +242,6 @@ def mirror(fig, items, p):
         empty_page(fig, "要有正電流、負電流兩半才能對折", more)
         return Result(text="要有正電流、負電流兩半才能對折。" + more.replace("\n", ""))
     odd = {FLIP[1]: True, FLIP[2]: False}.get(p.get("flip"), is_odd(use))
-    runs = {q["run"] for q in use}
     pr = pairs(use)
     if len(pr) > 1:                                           # 好幾個磁場：照溫度、磁場由小到大排（圖例、表都是）
         rank = lambda q: (q["cond"][0] or 0.0, [b for _ax, b in q["cond"][1]], q["run"])      # noqa: E731
@@ -278,7 +277,7 @@ def mirror(fig, items, p):
 
     if wave:                                                   # 重複量的：正的同一種顏色、負的同一種，每次差多少一眼看到（v2.221.0）
         sign = {s: f"{t}（{run_span(q['run'] for q in use if q['side'] == s)}）" for s, t in sign.items()}
-        for s, col in ((1, RED), (-1, BLUE)):
+        for s, col in HU.SIGN.items():
             ax.plot([], [], "-", color=col, lw=1.6, label=sign[s], gid="nohover")
 
     def line_name(q):
@@ -290,10 +289,8 @@ def mirror(fig, items, p):
         return sign[q["side"]] + (f"　{say}" if say else "") + f" ({it.run_id})"
     for q in sorted(use, key=lambda q: -q["side"]):
         col = mate[id(q)]["it"].color if id(q) in mate else q["it"].color
-        if two and q["side"] < 0 and len(runs) == 1:
-            col = contrast_color(col)
-        if wave:
-            col = RED if q["side"] > 0 else BLUE
+        if two or wave:                                        # 只有一對正負：+I、−I 的顏色；好幾對的顏色是「哪一對」
+            col = HU.SIGN[1 if q["side"] > 0 else -1]
         q["color"] = col
         neg = q["side"] < 0
         ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two and not wave else "-", color=col, lw=1.1 if wave else 1.4,
@@ -413,7 +410,7 @@ def mirror(fig, items, p):
         got = got[np.argsort(got[:, 0], kind="stable")]
         kb, ub = (1.0, "T") if np.abs(got[:, 0]).max() >= 0.5 else (1e-3, "mT")      # 和描述、表裡寫的一樣（以前 −1.3 mT 會寫成 −1300 μT）
         at = np.unique(got[:, 0])                              # 同一個磁場量了好幾次：線走平均，每一次是淡的點（v2.173.0）
-        for k, (lab, mark, col) in enumerate(((P_, "o-", "#2563eb"), (N_, "s--", "#f59e0b"))):
+        for k, (lab, mark, col) in enumerate(((P_, "o-", HU.PLUS), (N_, "s--", HU.MINUS))):
             axb.plot(at / kb, [got[got[:, 0] == b, 1 + k].mean() / sx for b in at], mark, ms=5, lw=1.3, color=col, label=lab)
             if len(at) < len(got):
                 axb.plot(got[:, 0] / kb, got[:, 1 + k] / sx, "o", ms=3, color=col, alpha=0.45, gid="nohover")

@@ -10,7 +10,9 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-_PIN = re.compile(r"(?<![A-Za-z])([IV])[+-]?_(\d+)(?![\dA-Za-z]|\.\d)")      # V_0.1、I_1e-9 是數值，不是接點
+from .runfilter import PIN_A, PIN_Z
+
+_PIN = re.compile(PIN_A + r"([IV])[+-]?_(\d+)(?![\dA-Za-z]|\.\d)" + PIN_Z)      # V_0.1、I_1e-9 是數值，不是接點
 
 
 @lru_cache(maxsize=8192)                                            # 同一個描述會問很多次（分樣品、找另一張、找每個溫度）
@@ -29,7 +31,7 @@ def wiring(name):
     return "–".join(str(p) for p in sorted(pins)), pins
 
 
-_LEAD = re.compile(r"(?<![A-Za-z])I([+-])_(\d+)")
+_LEAD = re.compile(PIN_A + r"I([+-])_(\d+)(?!\d)" + PIN_Z)
 
 
 @lru_cache(maxsize=8192)

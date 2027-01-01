@@ -3203,7 +3203,7 @@ def check_small_samples():
         make_db(path, extra=demo_extra.add_all)
         db = QDB(path)
         reg = {a.name: a for lst in RG.load_analyses(plugins=False).values() for a in lst}
-        its = _items(db, [r.run_id for r in db.runs() if re.match(r"IV_I.*, demo, T_", str(r.exp_name or ""))])
+        its = _items(db, [r.run_id for r in db.runs() if re.match(r"IV_I.*, demo, T_[\d.]+K$", str(r.exp_name or ""))])
         assert len(its) >= 5
         get = lambda k: next(a for n, a in reg.items() if n.startswith(k))
         lin = get("線性化 dV/dI")
@@ -4071,7 +4071,7 @@ def check_first_look():
                 n_link += 1
                 assert os.path.exists(os.path.join(root, *link.split("/"))), f"{name} 連到不存在的檔案：{link}"
         assert "![" in txt[:2500], f"{name} 開頭要有圖"
-        assert ("43 筆合成資料" if name == "README.md" else "43 synthetic runs") in txt, f"{name} 寫的範例筆數要和真的一樣"
+        assert ("51 筆合成資料" if name == "README.md" else "51 synthetic runs") in txt, f"{name} 寫的範例筆數要和真的一樣"
     from .gui.colors import THEME_PRESETS
     with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
         assert f"{len(THEME_PRESETS)} 組預設" in f.read(), "README 寫的配色組數要和真的一樣"
@@ -4093,7 +4093,7 @@ def check_first_look():
         Figure.savefig = spy
         db = QDB(EX._demo_db())
         names = [str(r.exp_name) for r in db.runs()]
-        assert len(names) == 43 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
+        assert len(names) == 51 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
         reg = {a.name: a for lst in RG.load_analyses().values() for a in lst}
         for nm in reg:
             shown.clear()
@@ -9059,6 +9059,175 @@ def check_align_v2199():
     return f"對齊後離真值 {np.mean(one):.2f} → {np.mean(two):.2f} 倍跳動，2 倍 ± 蓋住 {100 * np.mean(cover):.0f} %；σ 0.6～3 格都對；熱擾動次方 {n(said['熱']):.2f}、不隨溫度變 {n(said['平']):.2f}"
 
 
+def _hue_side(label):
+    """圖例這一行說的是 +I（1）、−I（−1）、還是兩個都有／都不是（0）。"""
+    t = str(label)
+    p_, n_ = bool(re.match(r"^(Ic?⁺|Ic\+|\+I\b|I ?> ?0)", t)), bool(re.match(r"^(\|?Ic?⁻|\|Ic−\||−I\b|I ?< ?0)", t))
+    return 0 if p_ == n_ or re.search(r"⁺.*⁻|\+.*−\|", t) else 1 if p_ else -1
+
+
+def check_hues_v2223():
+    """v2.223.0（使用者 2027-01-01「顏色的使用可以跟其他量測統一 在量測分析也是這樣」）：+I、−I 的顏色每一頁都一樣，量測的即時圖、存出來的 notebook 也一樣。
+    每一個功能用一對正負、只有一邊、正負都掃的各畫一次，圖例寫 I⁺／I⁻ 的看顏色對不對；疊在色圖上面的不算。好幾筆一起比的，不能拿另一邊的顏色來用。"""
+    from matplotlib.colors import to_hex, to_rgb
+    from .core import hues as HU
+    from .core.registry import load_analyses
+    from .measure import look as LK, square as SQ, square_nb as NB, sweep_ui as SU
+
+    def color(a):
+        for get in ("get_color", "get_facecolor"):
+            if hasattr(a, get):
+                c = np.atleast_2d(np.asarray(getattr(a, get)())) if get != "get_color" else None
+                return to_hex(a.get_color()) if c is None else to_hex(c[0]) if len(c) else None
+        return None
+    sets = {"2D": (_pair_maps, lambda: _pair_maps()[:1], lambda: _pair_maps()[1:]), "1D": (lambda: _warm_ivs()[:1],)}
+    seen, bad = {}, []
+    for a in (a for lst in load_analyses().values() for a in lst):
+        for make in sets.get(a.category[:2], ()):
+            try:
+                fig = _run_page(a.name, make(), layout=None).fig_
+            except ValueError:                                                 # 這一頁不收這種資料
+                continue
+            for ax in fig.axes:
+                if any(type(c).__name__ in ("QuadMesh", "AxesImage") for c in ax.get_children()):
+                    continue
+                for art in [*ax.lines, *ax.collections, *(c[0] for c in ax.containers if type(c).__name__ == "ErrorbarContainer" and c[0] is not None)]:
+                    s_ = _hue_side(art.get_label())
+                    if s_:
+                        seen.setdefault(a.name, set()).add(s_)
+                        if color(art) != HU.SIGN[s_]:
+                            bad.append((a.name, str(art.get_label()), color(art)))
+    assert not bad, bad
+    assert len(seen) >= 6 and sum(len(v) == 2 for v in seen.values()) >= 5, seen
+    assert _hue_side("I⁺　run 3") == 1 == _hue_side("I > 0") and _hue_side("|Ic⁻| (12)") == -1 and _hue_side("ΔI = I⁺ − I⁻") == 0 == _hue_side("I⁺ + I⁻"), "認得出來"
+    # 顏色只寫在一個地方：別的檔案不能自己再寫一次
+    mine, root = {HU.PLUS, HU.MINUS}, os.path.dirname(os.path.abspath(__file__))
+    own = []
+    for d_ in ("analysis1d", "analysis2d", "core", "measure"):
+        for name in sorted(os.listdir(os.path.join(root, d_))):
+            if name.endswith(".py") and name != "hues.py":
+                with open(os.path.join(root, d_, name), encoding="utf-8") as f:
+                    own += [name] if any(c in f.read() for c in mine) else []
+    assert not own, ("+I、−I 的顏色從 core/hues.py 拿", own)
+    # notebook、即時圖
+    clean = SQ.check({"outputs": {"I": {"kind": "current", "max_abs": 1}, "By": {"kind": "field", "max_abs": 1}}, "readings": {"V": {"unit": "V"}}},
+                     {"template": "square", "sweep": "I", "field": "By", "read": "V", "top": 5e-6, "fields": [1e-3], "label": "x", "folder": ""})
+    used = set(re.findall(r"#[0-9a-f]{6}\b", NB.build(clean) + NB.program()))
+    assert {HU.PLUS, HU.MINUS, HU.BACK} <= used <= {HU.PLUS, HU.MINUS, HU.BACK, HU.ODD}, used
+    hue = SU.SweepPanel.hue
+    assert hue("V", [0, 1e-6, 2e-6], "A") == LK.sign(1) and hue("V", [0, -1e-6], "A") == LK.sign(-1) and hue("V", [-1e-6, 1e-6], "A") == LK.c("plot1") == hue("V", [0, 1.0], "T")
+    assert hue("V_minus", [1e-6], "A") == LK.sign(-1) and hue("V_plus", [1e-6], "A") == LK.sign(1)
+    # 看得清楚：白底上的字 4.5：1；紅綠色盲（Machado 2009 的矩陣）看 +I、−I 也要差得開
+    lin = lambda c: np.array([v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in to_rgb(c)])      # noqa: E731
+
+    def lab(rgb):
+        x = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]]) @ np.clip(rgb, 0, 1) / np.array([0.9505, 1, 1.089])
+        f = np.where(x > 0.008856, np.cbrt(x), 7.787 * x + 16 / 116)
+        return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+    light = {c: 1.05 / (float(np.array([0.2126, 0.7152, 0.0722]) @ lin(c)) + 0.05) for c in (HU.PLUS, HU.MINUS, HU.DELTA, HU.ODD)}
+    assert min(light.values()) >= 4.5, light
+    deut, prot = np.array([[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]), np.array([[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]])
+    apart = [float(np.linalg.norm(lab(m_ @ lin(HU.PLUS)) - lab(m_ @ lin(HU.MINUS)))) for m_ in (np.eye(3), deut, prot)]
+    assert min(apart) > 45, apart
+    return f"{len(seen)} 個功能的圖例寫到 +I、−I 的顏色都一樣；即時圖、notebook 同一套；紅綠色盲也分得開（差 {min(apart):.0f}）"
+
+
+def _this_cell(text):
+    """「複製方波的參數」那一段：讀得懂的 Python、只有一個 jde.this(…)、參數 notebook 的程式真的有 → {參數: 數字}。"""
+    import ast
+    from .measure import square_nb as NB
+    one, = ast.parse(text).body
+    assert ast.unparse(one.value.func) == "jde.this", text
+    this = next(f for f in ast.parse(NB.program()).body if isinstance(f, ast.FunctionDef) and f.name == "this")
+    got = {k.arg: ast.literal_eval(k.value) for k in one.value.keywords}
+    assert set(got) <= {a.arg for a in this.args.args}, (got, text)
+    return got
+
+
+def check_jde_iv_v2223():
+    """超導二極體的 IV（v2.223.0，使用者 2027-01-01「分析軟體要能繪製並且分析這類的圖」）。已知答案（編的）：I_c±、I_r±、效率、串聯的電阻都對；一筆裡來回都有、分成四筆、前面粗後面細的一樣；
+    更上面還有一跳的不會認錯；磁場換邊對調說是、沒有對調的不說；沒有超導轉變的不給數字；好幾個溫度畫對溫度的圖；少選的找得到。"""
+    from .analysis1d import jde_iv as J
+    from .core import hues as HU
+    from .core.db import Dataset, RunInfo
+    from .core.registry import Book, Item
+    rng = np.random.default_rng(2223)
+
+    def item(run, x, v, T=1.7, B=0.5, tail="", pins="I+_1, V+_2, V-_3, I-_4"):
+        units = {"appl_current": "A", "meas_voltage_K2": "V"}
+        info = RunInfo(run_id=run, exp_id=1, exp_name=f"IV_{pins}, T_{T:g}K, By_{B:g}mT{tail}", sample_name="", kind="IV", parameters=list(units), n_points=len(x), start="2027-01-01 10:00:00", duration_s=1.0, T_K=T,
+                       measured=["meas_voltage_K2"], units=units, mode="current_bias", setpoints=["appl_current"], guid=f"j-{run}")
+        return Item(Dataset(run_id=run, info=info, data={"appl_current": x, "meas_voltage_K2": v + 4e-6 + rng.normal(0, 4e-7, len(x))}, units=units, dependents=["meas_voltage_K2"], setpoints=["appl_current"]), f"{T:g} K ({run})", "C0")
+
+    def volt(x, out, ic, ir, R=6.0, lead=0.03, bulk=None):
+        u = np.abs(x)
+        hot = u > (ic if out else ir)
+        return np.sign(x) * (np.where(hot, R * u, 0.0) + lead * u + (np.where(u > bulk, 40.0 * (u - 0.5 * bulk), 0.0) if bulk else 0.0))
+
+    def loop(run, icp, icn, ir=1.5e-4, T=1.7, B=0.5, top=4e-4, grid="even", one=False, pins="I+_1, V+_2, V-_3, I-_4", **kw):
+        x = np.linspace(0, top, 401) if grid == "even" else np.unique(np.r_[np.arange(0, 0.7 * icp, 4e-6), np.arange(0.7 * icp, top, 1e-6), top])
+        legs = [(s, out, s * (x if out else x[::-1]), volt(s * (x if out else x[::-1]), out, icp if s > 0 else icn, ir, **kw)) for s in (1, -1) for out in (True, False)]
+        if one:
+            return [item(run, np.concatenate([g[2] for g in legs]), np.concatenate([g[3] for g in legs]), T, B)]
+        return [item(run + k, x_, v_, T, B, f", I_{'0_I' if out else 'I'}{'+' if s > 0 else '-'}{'' if out else '_0'}", pins) for k, (s, out, x_, v_) in enumerate(legs)]
+    page = lambda its, **p: _run_page(J.NAME, its, **p)      # noqa: E731
+    row = lambda r, k=0: r.export["jde"][1][k]      # noqa: E731
+    # 一組：三種存法、前面粗後面細、更上面還有一跳
+    for name, its in (("四筆", loop(10, 2.6e-4, 3.1e-4)), ("一筆", loop(20, 2.6e-4, 3.1e-4, one=True)), ("前粗後細", loop(30, 2.6e-4, 3.1e-4, grid="two")), ("上面還有一跳", loop(40, 2.6e-4, 3.1e-4, top=9e-4, bulk=7e-4))):
+        r = page(its)
+        q, step = row(r), 2.5e-6 if name == "上面還有一跳" else 1.2e-6
+        assert abs(q[2] - 2.6e-4) < 2 * step and abs(q[4] - 3.1e-4) < 2 * step, (name, q)
+        assert abs(q[6] - 1.5e-4) < (5e-6 if name == "前粗後細" else 2 * step) and abs(q[8] - 1.5e-4) < (5e-6 if name == "前粗後細" else 2 * step), (name, q)
+        assert abs(q[10] - (2.6 - 3.1) / 5.7) < 0.006 and "還差另一邊的磁場" in r.text and abs(float((re.search(r"有 (\d+) mΩ", r.text) or (0, 0))[1]) - 30) <= 3 and "一樣大" in r.text, (name, r.text)
+        ax = r.fig_.axes[0]
+        col = {(float(np.sign(ln.get_xdata()[np.argmax(np.abs(ln.get_xdata()))])), ln.get_color()) for ln in ax.lines if len(ln.get_xdata()) > 20}
+        assert col == {(1.0, HU.PLUS), (-1.0, HU.MINUS), (1.0, HU.BACK), (-1.0, HU.BACK)}, (name, col)
+        assert sorted(t.get_text() for t in ax.get_legend().get_texts()) == ["I < 0", "I > 0", "往回走"] and ax.get_title().startswith("1.7 K、By 0.5 mT") and f"run {its[0].run_id}" in ax.get_title(), (name, ax.get_title())
+        assert sum("I_" in t.get_text() for t in ax.texts) == 4, [t.get_text() for t in ax.texts]
+    r = page(loop(10, 2.6e-4, 3.1e-4), ji_flip=True, ji_back=False)
+    assert min(float(np.nanmin(ln.get_xdata())) for ln in r.fig_.axes[0].lines if len(ln.get_xdata()) > 20) >= 0 and sum("I_" in t.get_text() for t in r.fig_.axes[0].texts) == 2
+    # 磁場換邊：對調、沒有對調、兩邊一樣大
+    turned = page(loop(10, 2.6e-4, 3.1e-4) + loop(50, 3.1e-4, 2.6e-4, B=-0.5))
+    assert "也對調" in turned.text and "還差" not in turned.text and len(turned.fig_.axes) == 2, turned.text
+    for pair in (loop(10, 2.6e-4, 3.1e-4) + loop(50, 2.6e-4, 3.1e-4, B=-0.5), loop(10, 2.9e-4, 2.9e-4) + loop(50, 2.9e-4, 2.9e-4, B=-0.5)):
+        r = page(pair)
+        assert "⚠ 磁場換邊" in r.text and "這就是超導二極體" not in r.text, r.text
+    # 重複量：平均 ± 標準差；沒有量往回走的說怎麼量
+    r = page([it for k, d in enumerate((-4e-6, 0, 4e-6)) for it in loop(60 + 4 * k, 2.6e-4 + d, 3.1e-4)[::2]])
+    assert abs(row(r)[2] - 2.6e-4) < 2.5e-6 and abs(row(r)[3] - 4e-6) < 1e-6 and row(r)[6] == "" and "沒有往回走的" in r.text and "±" in r.text, r.text
+    # 好幾個溫度、正負磁場：對溫度的圖；IV 畫指定的溫度
+    many = [it for k, (T, c) in enumerate(((1.2, 1.0), (2.2, 0.8), (3.1, 0.5))) for s, B in ((1, 0.5), (-1, -0.5)) for it in loop(100 + 8 * k + (4 if s < 0 else 0), 2.9e-4 * c * (1 - 0.05 * s), 2.9e-4 * c * (1 + 0.05 * s), ir=1.4e-4 * c, T=T, B=B)]
+    r = page(many, ji_T="2")
+    rows, axes = r.export["jde"][1], r.fig_.axes
+    assert len(rows) == 6 and len(axes) == 5 and [ax.get_title() for ax in axes[2:4]] == ["B > 0", "B < 0"] and all(abs(abs(q[10]) - 0.05) < 0.008 and np.sign(q[10]) == -np.sign(q[1]) for q in rows) and all("2.2 K" in ax.get_title() for ax in axes[:2]), rows
+    assert "1.2 K、2.2 K、3.1 K）" in r.text and axes[2].get_xlabel() == "T (K)" and axes[4].get_ylabel() == "效率 η (%)", r.text
+    for ax, pos in zip(axes[2:4], (1, -1)):                          # 正的磁場 |I_c⁻| 大、負的磁場 I_c⁺ 大：每個溫度都對
+        up, down = (next(ln for ln in ax.lines if ln.get_color() == c and len(ln.get_xdata()) == 3).get_ydata() for c in (HU.PLUS, HU.MINUS))
+        assert np.all(pos * (np.asarray(down) - np.asarray(up)) > 0), (pos, up, down)
+    eta = [ln for ln in axes[4].lines if len(ln.get_xdata()) == 3]
+    assert len(eta) == 2 and np.allclose(sorted(eta[0].get_xdata()), [1.2, 2.2, 3.1]) and len(page(many, ji_vs=False).fig_.axes) == 2
+    # 不給數字的：沒有超導轉變、只有一邊、溫度配不起來、dV/dI
+    x = np.linspace(0, 4e-4, 401)
+    plain = [item(200, x, 5.0 * x), item(201, -x, -5.0 * x)]
+    r = page(plain)
+    assert "不給 Ic" in r.text and "I_c⁺ =" not in r.text and not [c for c in r.cards or [] if "I_c" in str(c[0]) or "η" in str(c[0])], r.text
+    assert "正電流、負電流兩邊" in page(loop(10, 2.6e-4, 3.1e-4)[:2]).text
+    assert "配不起來" in page(loop(10, 2.6e-4, 3.1e-4)[:1] + loop(70, 2.6e-4, 3.1e-4, T=2.4)[2:3]).text
+    # 兩個樣品（接點不一樣）一起選：不能平均在一起；圖只畫一個、說哪幾筆沒有畫，數字都有
+    r = page(loop(10, 2.6e-4, 3.1e-4) + loop(80, 2.0e-4, 2.2e-4, pins="I+_5, V+_6, V-_7, I-_8"))
+    assert len(r.export["jde"][1]) == 2 and [round(1e6 * q[2], -1) for q in r.export["jde"][1]] == [260, 200] and "run 80–83" in r.text and "接點不一樣" in r.text and len(r.fig_.axes) == 1, r.text
+    # 少選的：同一組的找得到、一按就一起選；別的溫度、磁場不算
+    its = loop(10, 2.6e-4, 3.1e-4)
+    rest = its + loop(14, 3.1e-4, 2.6e-4, B=-0.5) + loop(18, 2.0e-4, 2.4e-4, T=2.4)
+    one = its[:1]
+    one[0].book = Book([q.info for q in rest], None)
+    assert J.mates(one) == [11, 12, 13] and "還有 run 11、12、13" in page(one).text, J.mates(one)
+    told = []
+    page(one).actions[-1][1](type("A", (), {"select_run_ids": lambda _s, r_: told.append(r_)})())
+    assert told == [[10, 11, 12, 13]], told
+    return "I_c±、I_r±、效率、串聯電阻和答案一樣（四筆／一筆／前粗後細／上面還有一跳）；換邊對調、沒對調分得出來；三個溫度畫得出來；沒有轉變的不給數字；少選的找得到"
+
+
 def check_switch_v2199():
     """±I 輪流切換（v2.199.0，使用者 2026-12-29 貼論文的方波圖問怎麼呈現、範圍怎麼設）。已知答案：哪一邊導通、切錯幾段、電阻、功率、磁場換邊要對調；
     沒有在切換的不硬分；JDE 頁建議的磁場、電流真的落在兩邊的 Ic 中間、在最後一個台階上面。"""
@@ -9280,17 +9449,22 @@ def check_switch_two_v2219():
         assert at(small, B, s) < lo < I < hi < at(small, B, -s) and "會是正常態" not in one and "只會先跳一步" in one and "另一邊是 0" in one and "做不到" in one, (use, one)
         true = 0.3 * (I - 0.6 * at(small, B, s)) / (6.0 * I) * 100
         assert abs(float(one.split("整個跳上去的 ")[1].split(" %")[0]) - true) < 0.15 * true, (one, true)
-    # 「複製方波的參數」（v2.220.0）：貼進 notebook 第 1 格就能跑，數字和那一行建議一樣；I_MAX 是安全上限，不替他填
+    # 「複製方波的參數」（v2.220.0）：貼進 notebook 的 ② 就能跑，數字和那一行建議一樣；I_max 是安全上限，不替他填
     for small, main, rs in (((2.5e-4, 1.2e-4), (2.5e-4, 2.2e-4), 0.3), ((1.6e-4, 0.8e-4), (2.5e-4, 3.6e-4), 0.3), ((4e-4, 1.5e-4), (4e-4, 1.5e-4), 6.0)):      # 最後一種：直接整個跳上去，V_TH 幾百 μV
         its, had = pair(small, main, rs, 6.0), []
         r = jde.func(Figure(figsize=(9, 11)), its, defaults_for(jde, its))
         next(f for t, f in r.actions if t == "複製方波的參數")(type("A", (), {"copy_text": lambda _s, t, m="": had.append((t, m))})())
-        cell = {t.split("=")[0].strip(): float(t.split("=")[1].split("#")[0]) for t in had[0][0].splitlines() if t[:1] != "#"}      # 每一行都是「名字 = 數字  # 說明」
+        text = had[0][0]
+        cell = _this_cell(text)
         one, B, I, _lo, _hi = say(its)
         s = 1 if at(small, B, 1) < at(small, B, -1) else -1
         hop = rs * (0.4 if main != small else 1.0) * at(small, B, s) * 1e-6      # 小的那一邊先跳的那一步有多少電壓
-        assert cell["T_K"] == 1.6 and abs(cell["B_mT"] - B) < 0.051 and abs(cell["I_b"] * 1e6 - I) < 0.006 * I and 0.3 * hop < cell["V_TH"] < hop, (had[0][0], one, hop)
-        assert "I_MAX" not in cell and "I_MAX 自己決定" in had[0][0] and f"{at(small, B, -s):.2g}"[:1] in had[0][0].split("至少要比 ")[1][:1], had[0][0]
+        here, other = (cell["plus"], cell["minus"]) if B > 0 else (cell["minus"], cell["plus"])
+        assert cell["T"] == 1.6 and abs(here - B) < 0.051 and other * B < 0 and abs(cell["I_b"] * 1e6 - I) < 0.006 * I and 0.3 * hop < cell["V_th"] < hop, (text, one, hop)
+        from .measure.square_ui import pasted
+        got = pasted(text)
+        assert got["T"] == "1.6" and sorted(float(v) for v in got["fields"].split(",")) == sorted((here, other)) and abs(float(got["amp"][:-1]) - I) < 0.006 * I, (text, got)
+        assert "I_max" not in cell and "I_max 自己決定" in had[0][0] and f"{at(small, B, -s):.2g}"[:1] in had[0][0].split("至少要比 ")[1][:1], had[0][0]
     one = say(pair((2.5e-4, 1.2e-4), (2.9e-4, 2.6e-4), 0.06, 6.0, noise=4e-6))[0]      # 小台階很弱
     assert "1e+0" not in one and "會是正常態" in one, one
 
@@ -14770,6 +14944,7 @@ def check_ic_trace():
 def check_wave_v2221():
     """正負 IV 疊在一起、標出方波可以用的電流（v2.221.0，使用者 2027-01-01「讓我的軟體可以分析這種圖」）。已知答案（編的）：
     範圍 = 小的那邊跳最多的地方 ～ 大的那邊最早開始跳的地方；先跳一小步的要避開小步；再上面 bulk 那一跳不能算進來；兩邊一樣大、只量一次、每次跳太多都要說；複製的參數每一行都讀得懂。"""
+    from .core import hues as HU
     from matplotlib.figure import Figure
     from .analysis1d import mirror as MR
     from .core import wave as WV
@@ -14799,7 +14974,7 @@ def check_wave_v2221():
         if f is None:
             return None
         f(type("A", (), {"copy_text": lambda _s, t, m="": had.append(t)})())
-        return {t.split("=")[0].strip(): t.split("=")[1].split("#")[0].strip() for t in had[0].splitlines() if t[:1] != "#"}, had[0]
+        return _this_cell(had[0]), had[0]
     both = lambda n, p_, m_, r0=1, **kw: [item(r0 + 2 * k + (s < 0), s, p_ if s > 0 else m_, **kw) for k in range(n) for s in (1, -1)]      # noqa: E731
     for p_, m_, on in ((3.4e-4, 2.6e-4, "I < 0"), (2.6e-4, 3.4e-4, "I > 0")):
         its = both(4, p_, m_, off=8e-6)
@@ -14810,10 +14985,10 @@ def check_wave_v2221():
         assert abs(x0 - 262) < 5 and abs(x1 - 338) < 5 and f"{on} 那一邊會有電阻" in r.text and "另一邊是 0" in r.text, (x0, x1, r.text)
         mid = float(next(ln for ln in ax.lines if str(ln.get_label()).startswith("正中間")).get_xdata()[0])
         c, text = copied(r)
-        assert abs(mid - 300) < 4 and abs(float(c["I_b"]) * 1e6 - 300) < 4 and "DO" not in c and "at(-2.5)" in text and float(c["T_K"]) == 1.9 and float(c["B_mT"]) == -2.5, text
-        assert 0.3 * 7 * 2.6e-4 < float(c["V_TH"]) < 7 * 2.6e-4 and "I_MAX" not in c and "I_MAX 自己決定" in text, text
+        assert abs(mid - 300) < 4 and abs(float(c["I_b"]) * 1e6 - 300) < 4 and float(c["T"]) == 1.9 and float(c["minus"]) == -2.5 and c["plus"] is None, text
+        assert 0.3 * 7 * 2.6e-4 < float(c["V_th"]) < 7 * 2.6e-4 and "I_max" not in c and "I_max 自己決定" in text, text
         cols = {ln.get_color() for ln in ax.lines if len(ln.get_xdata()) > 50}
-        assert cols == {MR.RED, MR.BLUE} and sum(len(ln.get_xdata()) > 50 for ln in ax.lines) == 8, cols
+        assert cols == {HU.PLUS, HU.MINUS} and sum(len(ln.get_xdata()) > 50 for ln in ax.lines) == 8, cols
         names = [t.get_text() for t in ax.get_legend().get_texts()]
         assert len(names) == 4 and all("run" in t for t in names[:2]), names
         assert dict(r.cards)["方波的電流"].startswith(f"{mid:.4g}"[:3]) and len(r.export["square_wave"][1]) == 1
@@ -14823,7 +14998,7 @@ def check_wave_v2221():
     assert "切不起來" in r.text and copied(r) is None, r.text
     its = [item(1 + 2 * k + (s < 0), s, 3.4e-4 if s > 0 else 2.6e-4, pre=None if s > 0 else 2.0e-4) for k in range(3) for s in (1, -1)]      # 只有小的那邊先跳一小步：要過了整個跳上去的那一跳
     c, _t = copied(go(its)[1])
-    assert abs(float(c["I_b"]) * 1e6 - 300) < 5 and float(c["V_TH"]) < 0.25 * 2.1e-4, _t
+    assert abs(float(c["I_b"]) * 1e6 - 300) < 5 and float(c["V_th"]) < 0.25 * 2.1e-4, _t
     r = go(both(3, 3.4e-4, 2.6e-4, bulk=4.1e-4))[1]                          # 上面 bulk 那一跳更大：不能拿它當範圍
     assert abs(float(copied(r)[0]["I_b"]) * 1e6 - 300) < 5 and "410 μA 還有一跳" in r.text.replace("411", "410").replace("409", "410"), r.text
     r = go(both(1, 3.4e-4, 2.6e-4))[1]
@@ -19203,6 +19378,14 @@ def check_devices():
     devs, _l = DV.split(many)
     ms = (time.perf_counter() - t) * 1e3
     assert len(devs) == 4 and sum(len(d.runs) for d in devs) + len(_l) == 1200 and ms < 200, (len(devs), ms)
+    # v2.223.0：「I_0_I+」「I_I+_0」寫的是從哪掃到哪，不是接點 0：以前兩個樣品會因為「共用接點 0」合成一個、往回走的當成接點對調
+    from .core import db as _DB, relabel as _RL
+    four = "IV_I+_{0}, V+_{1}, V-_{2}, I-_{3}, T_2K, By_1mT, {4}"
+    one, two = ([four.format(*pins, t) for t in ("I_0_I+", "I_I+_0", "I_0_I-", "I_I-_0")] for pins in ((1, 2, 3, 4), (11, 12, 13, 14)))
+    assert all(DV.wiring(n) == ("I 1–4 · V 2–3", frozenset({1, 2, 3, 4})) and DV.leads(n) == (1, 4) and DV.same_way(n, one[0]) and not DV.same_way(n, two[0]) for n in one), [DV.wiring(n) for n in one]
+    assert all(_DB._RE_PIN.findall(n) == _RL._PIN.findall(n) == ["I+_1", "V+_2", "V-_3", "I-_4"] for n in one)
+    assert len(DV.split(list(enumerate(one + two)))) == 2, DV.split(list(enumerate(one + two)))
+    assert DV.wiring("IV_I+_1_V+_2_V-_3_I-_4")[1] == frozenset({1, 2, 3, 4}) and DV.wiring("IV_I_20, V_46")[1] == frozenset({20, 46}) and DV.wiring("I+_1, V+_0, V-_3, I-_4")[1] == frozenset({0, 1, 3, 4}), "真的接點 0 還是接點"
     return f"共用接點的是同一個、數值不當接點；1200 筆分成 4 個樣品 {ms:.0f} ms"
 
 
@@ -28863,6 +29046,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("拼成一張：格子、對齊、顏色、照片、PDF；軸打斷、色條放上面（v2.195.0）", check_papersheet_v2195)
     rep.check("描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", check_average_v2198)
     rep.check("對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）", check_align_v2199)
+    rep.check("超導二極體的 IV：I_c±、I_r±、效率、對溫度、換邊有沒有對調（v2.223.0）", check_jde_iv_v2223)
+    rep.check("+I、−I 的顏色每一頁、即時圖、notebook 都一樣（v2.223.0）", check_hues_v2223)
     rep.check("±I 輪流切換：哪一邊導通、切錯幾段、JDE 頁建議的磁場和電流（v2.199.0）", check_switch_v2199)
     rep.check("JDE 很多溫度的色圖：磁場 × 溫度（v2.220.0）", check_jde_map_v2220)
     rep.check("±I 輪流切換：先跳一小步的樣品要設多少電流（已知答案；v2.219.0）", check_switch_two_v2219)

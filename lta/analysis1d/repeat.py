@@ -17,6 +17,7 @@ import numpy as np
 from ..analysis2d import _izero as I0
 from ..analysis2d import ic_trace as T
 from ..analysis2d._common import _cached, _fingerprint, to_float
+from ..core import hues as HU
 from ..core import leftout as LO
 from ..core import measurement as M
 from ..core.fridgelog import ABOVE, above_of
@@ -314,9 +315,9 @@ def repeat(fig, items, p):
         for ax, s, q in ((a1, 1, b["p"]), (a2, -1, b["n"])):
             ax.plot([x0, x1], [s * q["mean"] / fs] * 2, "-", color=col[s], lw=1.1, alpha=0.8, gid="nohover")
         s = b["stat"]
-        a3.plot([0.5 * (u["at"] + v["at"]) for u, v in b["pairs"]], b["A"] / fs, "D", ms=4.5, color="#6d28d9", ls="none", label="I⁺ + I⁻（一對一點）" if k == 0 else "_nolegend_")
-        a3.fill_between([x0, x1], [(s["mean"] - s["half"]) / fs] * 2, [(s["mean"] + s["half"]) / fs] * 2, color="#6d28d9", alpha=0.18, lw=0, label="平均的 95 % 範圍" if k == 0 else "_nolegend_", gid="nohover")
-        a3.plot([x0, x1], [s["mean"] / fs] * 2, "-", color="#6d28d9", lw=1.6, label="平均" if k == 0 else "_nolegend_", gid="nohover")
+        a3.plot([0.5 * (u["at"] + v["at"]) for u, v in b["pairs"]], b["A"] / fs, "D", ms=4.5, color=HU.ODD, ls="none", label="I⁺ + I⁻（一對一點）" if k == 0 else "_nolegend_")
+        a3.fill_between([x0, x1], [(s["mean"] - s["half"]) / fs] * 2, [(s["mean"] + s["half"]) / fs] * 2, color=HU.ODD, alpha=0.18, lw=0, label="平均的 95 % 範圍" if k == 0 else "_nolegend_", gid="nohover")
+        a3.plot([x0, x1], [s["mean"] / fs] * 2, "-", color=HU.ODD, lw=1.6, label="平均" if k == 0 else "_nolegend_", gid="nohover")
         if k:
             for ax in (a1, a2, a3):
                 ax.axvline(x0 - 0.05, color="0.75", lw=0.8, ls=":", gid="nohover")
@@ -350,7 +351,7 @@ def repeat(fig, items, p):
         ab = fig.add_subplot(gs[3])
         x = np.array([b["B"] / ss for b in bs])
         ab.axhline(0, color="0.4", lw=1.0, gid="nohover")
-        ab.errorbar(x, [b["stat"]["mean"] / fs for b in bs], yerr=[b["stat"]["half"] / fs if np.isfinite(b["stat"]["half"]) else 0.0 for b in bs], fmt="D", ms=5, color="#6d28d9", capsize=3, lw=1.1, label="平均，誤差棒 = 95 % 範圍")
+        ab.errorbar(x, [b["stat"]["mean"] / fs for b in bs], yerr=[b["stat"]["half"] / fs if np.isfinite(b["stat"]["half"]) else 0.0 for b in bs], fmt="D", ms=5, color=HU.ODD, capsize=3, lw=1.1, label="平均，誤差棒 = 95 % 範圍")
         if fit:
             g = np.array([min(x.min(), fit["zero"] / ss), max(x.max(), fit["zero"] / ss)])
             ab.plot(g, fit["slope"] * (g * ss - fit["zero"]) / fs, "--", color="0.4", lw=1.1, label="直線", gid="nohover")

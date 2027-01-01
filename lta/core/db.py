@@ -20,6 +20,7 @@ from datetime import datetime
 import numpy as np
 
 from . import chanmap, evenout, limits, relabel
+from .runfilter import PIN_A, PIN_Z
 from .measurement import (base_unit, by_bias, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
                           reshape_grid, symbol, turn_axes, unfold)
 
@@ -35,7 +36,7 @@ _RE_SWEEP = re.compile(r"_(I[+-])_(I[+-])\s*$")
 _RE_FIELD_TAG = re.compile(r",\s*(B[xyz])\b")
 
 
-_RE_PIN = re.compile(r"(?<![A-Za-z])[IV][+-]?_\d+")
+_RE_PIN = re.compile(PIN_A + r"[IV][+-]?_\d+(?!\d)" + PIN_Z)
 
 
 def parse_exp_name(name: str) -> dict:

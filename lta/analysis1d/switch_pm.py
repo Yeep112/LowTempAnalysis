@@ -12,6 +12,7 @@ import numpy as np
 from matplotlib.ticker import MaxNLocator
 
 from ..analysis2d._common import to_float
+from ..core import hues as HU
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
 from ._common import empty_page
@@ -21,8 +22,6 @@ NAME = "±I 輪流切換（整流、超導二極體開關）"
 DOWN = ["自動", "V ÷ I（直流）", "lock-in 的 dV/dI", "電壓 V"]
 LOOK = ["同一張（左邊電流、右邊電壓）", "上下兩張（電流、電阻）"]       # v2.222.0，使用者 2027-01-01 貼論文的圖「我希望畫成右下角這樣」「需要兩個 Y 軸」
 ALONG = ["自動", "時間", "第幾次讀數"]
-BLUE, PURPLE, RED = "#2b7bba", "#8e44ad", "#ef4444"
-TEAL, WARM = "#157a6e", "#d9412f"                             # 同一張：電流、電壓
 LEFT = 0.01                                                   # 小的那一邊超過大的百分之一，才說「不是 0」（lock-in 的雜訊、零點的小偏差不算）
 MANY = 40                                                     # 超過這麼多段：上面只放前面 SHOW 段，另外一張看每一段（v2.220.0；100 輪全部放進去是一排柵欄，什麼都看不出來）
 SHOW = 20
@@ -153,11 +152,11 @@ def _draw_each(ax, got, name, each):
         who = f"{name[g['run']]}：" if many else ""
         for on, word in ((True, f"有電阻的那一邊（{side_word(g['on'])}）：和中位數差"), (False, f"超導的那一邊（{side_word(-g['on'])}）：剩下的電阻")):
             w = (e["on"] == on) & e["good"]
-            col = g["it"].color if many else PURPLE if on else BLUE
+            col = g["it"].color if many else HU.SIGN[g["on"] if on else -g["on"]]
             ax.plot(e["k"][w], e["d"][w], "o" if on else "s", ms=3.2, color=col, mfc=col if on else "none", mew=0.8, ls="none", label=who + word)
         wrong = ~e["good"]
         if wrong.any():
-            ax.plot(e["k"][wrong], np.full(int(wrong.sum()), hi - 0.06 * (hi - lo)), "v", ms=6, color=RED, ls="none", label="" if bad else "切錯的那幾段")
+            ax.plot(e["k"][wrong], np.full(int(wrong.sum()), hi - 0.06 * (hi - lo)), "v", ms=6, color=HU.WRONG, ls="none", label="" if bad else "切錯的那幾段")
             bad = True
     ax.axhline(0, color="0.7", lw=0.7, zorder=0, gid="nohover")
     ax.set_ylim(lo, hi)
@@ -196,9 +195,9 @@ def _bars(ax, x, y, seg, color, z, label=""):
 def _draw_one(ax, g, x, is_, vs, units, word, room=1.35):
     """電流（左軸）、電壓（右軸）同一張，兩邊的 0 對齊。"""
     right = ax.twinx()
-    _bars(ax, x, g["I"] / is_, g["seg"], TEAL, 2, word)
-    _bars(right, x, g["V"] / vs, g["seg"], WARM, 3)
-    for a, y, room, name, col in ((ax, g["I"] / is_, room, f"I ({units[0]})", TEAL), (right, g["V"] / vs, 1.45 * room, f"V ({units[1]})", WARM)):      # 電壓畫小一點，兩條才不會疊在一起
+    _bars(ax, x, g["I"] / is_, g["seg"], HU.AMPS, 2, word)
+    _bars(right, x, g["V"] / vs, g["seg"], HU.VOLTS, 3)
+    for a, y, room, name, col in ((ax, g["I"] / is_, room, f"I ({units[0]})", HU.AMPS), (right, g["V"] / vs, 1.45 * room, f"V ({units[1]})", HU.VOLTS)):      # 電壓畫小一點，兩條才不會疊在一起
         top = float(np.nanmax(np.abs(y))) or 1.0
         a.set_ylim(-room * top, room * top)
         a.set_ylabel(name, color=col)
@@ -212,7 +211,7 @@ def _wrong(ax, g):
     half = 0.5 * float(np.median(np.diff(x))) if len(x) > 1 else 0.5
     for (a, b), ok in zip(g["seg"], g["good"]):
         if not ok:
-            ax.axvspan(x[a] - half, x[b - 1] + half, color=RED, alpha=0.18, lw=0, gid="nohover")
+            ax.axvspan(x[a] - half, x[b - 1] + half, color=HU.WRONG, alpha=0.18, lw=0, gid="nohover")
 
 
 def one_page(app, one=True):
@@ -276,7 +275,7 @@ def switch_pm(fig, items, p):
             if i < len(rows) - 1:
                 ax.tick_params(labelbottom=False)
             continue
-        y, s, col = (g["I"], is_, BLUE) if kind == "I" else (g["y"], rs, PURPLE)
+        y, s, col = (g["I"], is_, HU.AMPS) if kind == "I" else (g["y"], rs, HU.VOLTS)
         ax.plot(g["at"], y / s, drawstyle="steps-mid", color=col, lw=1.2, label=("電流 " if kind == "I" else "") + name[g["run"]])
         ax.axhline(0, color="0.7", lw=0.7, zorder=0, gid="nohover")
         ax.set_ylabel(f"I ({iu})" if kind == "I" else f"{g['name']} ({ru})")

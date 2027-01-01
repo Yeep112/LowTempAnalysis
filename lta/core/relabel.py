@@ -13,7 +13,7 @@ import os
 import re
 from functools import lru_cache
 
-from .runfilter import _FSCALE, _FSET, _NUM, field_settings, field_text, voltage_settings
+from .runfilter import PIN_A, PIN_Z, _FSCALE, _FSET, _NUM, field_settings, field_text, voltage_settings
 
 FIELDS = ("T", "B", "gate", "pins")
 NAMES = {"T": "溫度", "B": "磁場", "gate": "閘極", "pins": "接點", "desc": "整段描述"}
@@ -21,7 +21,7 @@ HINTS = {"T": "2.4 K、300 mK", "B": "By -2.5 mT；空白 = 沒加磁場", "gate
 
 _T = re.compile(r"T_([0-9]*\.?[0-9]+)\s*(mK|K)", re.I)                              # 和 db._RE_T 一樣：軟體讀得到的寫法
 _T_ODD = re.compile(r"(?<![A-Za-z0-9])T\s*[_=]?\s*[0-9][0-9.,pP ]*\s*(?:mK|K)?(?=\s*(?:,|$|_I[+-]))", re.I)      # 打錯的：T_2,4K、T=2.4K、T2p4K
-_PIN = re.compile(r"(?<![A-Za-z])[IV][+-]?_\d+(?![\dA-Za-z]|\.\d)")
+_PIN = re.compile(PIN_A + r"[IV][+-]?_\d+(?![\dA-Za-z]|\.\d)" + PIN_Z)
 _SWEEP = re.compile(r"_I[+-]_I[+-]\s*$")
 _VTOK = re.compile(rf"(?<![A-Za-z0-9])(([A-Za-z][A-Za-z0-9]*?)(?:_\d+)?)\s*=\s*({_NUM})\s*(mV|V)(?![A-Za-z])")
 _UNITS = {u.lower(): u for u in ("T", "mT", "kG", "G", "Oe")}

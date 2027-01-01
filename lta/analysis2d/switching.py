@@ -4,6 +4,7 @@
 import numpy as np
 
 from ..core import evenout as EO
+from ..core import hues as HU
 from ..core import gapless as GL
 from ..core import limits as LM
 from ..core import oneway as OW
@@ -224,10 +225,10 @@ def switching(fig, items, p):
         ax._lta_last_scan = ("h" if sw else "v", float(S[-1]))     # 量測中：最新量到的那一條（介面畫細線）
     o = np.argsort(S)
     far = {s_: LM.past(it, p, s_, S[o] * v.s_scale + v.origin) for s_ in (1, -1)}
-    ln_p, = ax2.plot(*GL.join(S[o], Ip[o] / cs, stop=far[1]), "o-", ms=3, label="Ic+" if 1 in sides else "_nolegend_")      # 少幾個磁場：線接到下一點（v2.216.0）
+    ln_p, = ax2.plot(*GL.join(S[o], Ip[o] / cs, stop=far[1]), "o-", ms=3, color=HU.PLUS, label="Ic+" if 1 in sides else "_nolegend_")      # 少幾個磁場：線接到下一點（v2.216.0）
     ln_n = None
     if neg:
-        ln_n, = ax2.plot(*GL.join(S[o], In[o] / cs, stop=far[-1]), "s-", ms=3, label="|Ic−|")
+        ln_n, = ax2.plot(*GL.join(S[o], In[o] / cs, stop=far[-1]), "s-", ms=3, color=HU.MINUS, label="|Ic−|")
         see_both(ln_p, ln_n)
     ax2.set_xlabel("" if axR is not None else v.s_label)
     ax2.set_ylabel(f"Ic ({cu})")
@@ -252,7 +253,7 @@ def switching(fig, items, p):
                             f"差最多 {max_d / cs:+.3g} {cu} @ {at_label(v.s_label, at)}")
         else:
             cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
-    LM.arrows(ax2, it, p, v.s_scale, cs, {1: ln_p.get_color(), -1: ln_n.get_color() if ln_n is not None else "C1"}, origin=v.origin)      # 電流沒掃到 Ic 的磁場（v2.206.0）
+    LM.arrows(ax2, it, p, v.s_scale, cs, {1: ln_p.get_color(), -1: ln_n.get_color() if ln_n is not None else HU.MINUS}, origin=v.origin)      # 電流沒掃到 Ic 的磁場（v2.206.0）
     ax2.legend(fontsize=8)
     r_text, r_cards, r_export = [], [], {}
     if axR is not None:
@@ -354,7 +355,7 @@ def switching(fig, items, p):
                 if act:
                     actions += [("門檻改成自動", lambda app: app.set_params({"thr": "0"}, "切換門檻改成自動（照雜訊和電壓定；Ctrl+Z 復原）")), act]
                 hollow_points(ax2, S, [Ip / cs, (In / cs) if ln_n is not None else None], hrows,
-                              [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
+                              [ln_p.get_color(), ln_n.get_color() if ln_n is not None else HU.MINUS])
                 if ax2.get_legend() is not None:
                     ax2.legend(fontsize=8)
     if line:
@@ -503,7 +504,7 @@ def _background_R(axR, ax2, S, o, I, V, Icp, Icn, thr, sm, win, negative, bg, cs
     rs, ru = (1e6, "MΩ") if med >= 1e6 else (1e3, "kΩ") if med >= 1e3 else (1.0, "Ω")
     axR.plot(S[o], Rp[o] / rs, ".-", ms=2.5, lw=0.8, color=ln_p.get_color(), label="R（I > 0）")
     if negative:
-        axR.plot(S[o], Rn[o] / rs, ".-", ms=2.5, lw=0.8, color=ln_n.get_color() if ln_n is not None else "C1",
+        axR.plot(S[o], Rn[o] / rs, ".-", ms=2.5, lw=0.8, color=ln_n.get_color() if ln_n is not None else HU.MINUS,
                  label="R（I < 0）")
     good = np.concatenate([Rp[~bad_p], Rn[~bad_n]])
     good = good[np.isfinite(good)] / rs

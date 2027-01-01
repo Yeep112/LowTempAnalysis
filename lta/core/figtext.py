@@ -46,7 +46,7 @@ WORDS = {
     "（沒有配對）": " (unpaired)", "，只有 I⁺": ", I⁺ only", "，只有 I⁻": ", I⁻ only",
     "細線：平均之前的每一張": "thin: each scan before averaging", "空心：用原始的 V 補的": "open: filled in from raw V", "空心：跳開的點，沒有算進去": "open: outliers, not used",
     "淡的點：反對稱化之前": "faint: before antisymmetrising", "（空心 = 不可信）": " (open: not reliable)",
-    "淡色：只有一邊先跳一小步": "pale: small first step on one side only", "空心：先跳的那一小步": "open: small first step",
+    "淡色：只有一邊先跳一小步": "pale: small first step on one side only", "空心：先跳的那一小步": "open: small first step", "往回走": "return sweep", "效率 η": "efficiency η", " 翻上來": " (flipped)",
     "方波可以用": "usable for square wave", "正中間": "middle",
     "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE

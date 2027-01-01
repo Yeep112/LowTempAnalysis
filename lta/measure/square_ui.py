@@ -1,7 +1,7 @@
 """「方波（±I 輪流切換）」小視窗（v2.222.0）：填要在哪些磁場量、電流掃到多少，排進去；或存成 notebook，真的儀器用那一份量。
 
-一個磁場兩段：走磁場、直接用方波試電流（寫一段就連磁場一起找）→ 量方波；要的話最後再掃 IV（square.py）。
-真實儀器模式鎖著的時候（安全數值沒有填）排進去的是模擬；「存成 notebook」不受影響：上限是 notebook 裡的 I_MAX、B_TOP。
+一個磁場兩段：走磁場、直接用方波試電流（寫一段就連磁場一起找）→ 量方波；最後再掃 IV（往外掃、往回走，square.py）。
+真實儀器模式鎖著的時候（安全數值沒有填）排進去的是模擬；「存成 notebook」不受影響：上限是 notebook 裡的 I_max、B_max。
 """
 from __future__ import annotations
 
@@ -20,16 +20,19 @@ FREE = 1e9                                                     # 存 notebook �
 
 
 def pasted(text):
-    """分析頁「複製方波的參數」那一段 → {"amp", "fields"（mT 的字）, "T"}；看不懂 → {}。"""
-    got = {m.group(1): float(m.group(2)) for m in re.finditer(r"(?m)^\s*(I_b|B_mT|T_K)\s*=\s*(-?[\d.]+(?:e-?\d+)?)", str(text or ""))}
+    """分析頁「複製方波的參數」那一段 → {"amp", "fields"（mT 的字）, "T"}；看不懂 → {}。v2.222.0 以前複製的（B_mT、T_K）也認得。"""
+    num = r"(-?[\d.]+(?:e-?\d+)?)"
+    got = {m.group(1): float(m.group(2)) for m in re.finditer(rf"(?m)^\s*(I_b|B_mT|T_K|T|plus|minus)\s*=\s*{num}", str(text or ""))}
     out = {}
     if got.get("I_b"):
         out["amp"] = f"{1e6 * got['I_b']:.6g}u"
-    if "B_mT" in got:
-        other = re.search(r"(?m)^\s*B_mT\b.*對照那一筆 (?:at|go)\((-?[\d.]+)\)", str(text))
-        out["fields"] = ", ".join(f"{b:g}" for b in sorted([got["B_mT"]] + ([float(other.group(1))] if other else [])))
-    if "T_K" in got:
-        out["T"] = f"{got['T_K']:g}"
+    other = re.search(r"(?m)^\s*B_mT\b.*對照那一筆 (?:at|go)\((-?[\d.]+)\)", str(text))
+    fields = [got[k] for k in ("B_mT", "plus", "minus") if k in got] + ([float(other.group(1))] if other else [])
+    if fields:
+        out["fields"] = ", ".join(f"{b:g}" for b in sorted(fields))
+    T = got.get("T", got.get("T_K"))
+    if T:
+        out["T"] = f"{T:g}"
     return out
 
 
@@ -44,7 +47,7 @@ class SquareDialog:
         w.transient(panel.frame.winfo_toplevel())
         w.columnconfigure(1, weight=1)
         w.columnconfigure(4, weight=1)
-        w.rowconfigure(10, weight=1)
+        w.rowconfigure(11, weight=1)
         old = dict(panel._pref(self.KEEP) or {})
         if spec:
             old.update(self.texts(spec))
@@ -71,7 +74,13 @@ class SquareDialog:
             if key == "ivs":
                 try:
                     from ..gui.widgets import Tooltip
-                    Tooltip(e, "論文那張「正負 IV 疊在一起」要的就填：方波量完，正、負各掃幾次，每一條之前都先洗過（要填「先洗磁通」）。掃 IV 會改變樣品的狀態，所以不拿來決定方波的電流")
+                    Tooltip(e, "方波量完，正、負各掃幾次：往外（0 → ±I）、往回（±I → 0）各存一筆，分析頁「超導二極體的 IV」四筆一起選就是論文那張圖。填 0 = 不掃。掃 IV 會改變樣品的狀態，所以不拿來決定方波的電流")
+                except ImportError:
+                    pass
+            if key in ("n_plus", "n_minus"):
+                try:
+                    from ..gui.widgets import Tooltip
+                    Tooltip(e, "量正電流幾次、負電流幾次，這樣一直交替。兩邊可以不一樣多；每一邊停的時間照「每一邊停」（讀得比較慢的話會久一點）")
                 except ImportError:
                     pass
             if key == "wash":
@@ -87,14 +96,16 @@ class SquareDialog:
         field(3, 0, "top", "電流最大 ±", "A（可以寫 5u）")
         field(3, 3, "amp", "方波電流", "A，空白 = 正中間")
         field(4, 0, "wash", "先洗磁通，掃到 ±", "A，空白 = 不洗")
-        field(4, 3, "start", "從多少開始試", "A，要比 Ic 小")
-        field(5, 0, "ivs", "量完再掃 IV", "次，空白 = 不掃")
+        field(4, 3, "start", "從多少開始試", "A，空白 = 一半")
+        field(5, 0, "n_plus", "方波 +I 讀", "次，空白 = 50")
         field(5, 3, "step", "試的時候一格", "A，空白 = 自動")
-        field(6, 0, "cycles", "方波切", "輪，空白 = 20")
+        field(6, 0, "n_minus", "　　 −I 讀", "次，空白 = 50")
         field(6, 3, "hold", "每一邊停", "秒，空白 = 8")
-        field(7, 0, "label", "說明（接點）", wide=True)
+        field(7, 0, "cycles", "　　 交替", "輪，空白 = 20")
+        field(7, 3, "ivs", "量完再掃 IV", "次，空白 = 1")
+        field(8, 0, "label", "說明（接點）", wide=True)
         nb = ttk.LabelFrame(w, text=" 存成 notebook 才用到 ", padding=(8, 2, 8, 6))
-        nb.grid(row=8, column=0, columnspan=6, sticky="ew", padx=10, pady=(6, 0))
+        nb.grid(row=9, column=0, columnspan=6, sticky="ew", padx=10, pady=(6, 0))
         nb.columnconfigure(1, weight=1)
         for c, key, text, width in ((0, "called", "裡面的名稱", 34), (2, "T", "溫度（K）", 8)):
             ttk.Label(nb, text=text).grid(row=0, column=c, sticky="w", padx=(0 if not c else 12, 6))
@@ -105,14 +116,14 @@ class SquareDialog:
             self.ent[key] = e
         self.junction = tk.BooleanVar(value=True)
         if self.con.mode == "sim":
-            ttk.Checkbutton(w, text="模擬的樣品用超導接面（不勾是 1 kΩ 電阻，沒有 Ic）", variable=self.junction).grid(row=9, column=0, columnspan=6, sticky="w", padx=10, pady=(4, 0))
+            ttk.Checkbutton(w, text="模擬的樣品用超導接面（不勾是 1 kΩ 電阻，沒有 Ic）", variable=self.junction).grid(row=10, column=0, columnspan=6, sticky="w", padx=10, pady=(4, 0))
         self.box = tk.Listbox(w, height=6, activestyle="none", bg=LK.c("field"), fg=LK.c("text"), highlightthickness=1, relief="flat",
                               highlightbackground=LK.c("border"), selectbackground=LK.c("soft"), selectforeground=LK.c("text"))
-        self.box.grid(row=10, column=0, columnspan=6, sticky="nsew", padx=10, pady=(8, 0))
+        self.box.grid(row=11, column=0, columnspan=6, sticky="nsew", padx=10, pady=(8, 0))
         self.msg = ttk.Label(w, text="", wraplength=560, justify="left", padding=(10, 6, 10, 0))
-        self.msg.grid(row=11, column=0, columnspan=6, sticky="ew")
+        self.msg.grid(row=12, column=0, columnspan=6, sticky="ew")
         bar = ttk.Frame(w, padding=10)
-        bar.grid(row=12, column=0, columnspan=6, sticky="ew")
+        bar.grid(row=13, column=0, columnspan=6, sticky="ew")
         bar.columnconfigure(1, weight=1)
         self.btn_paste = ttk.Button(bar, style="Ghost.TButton", text="貼上分析頁複製的參數", command=self.paste)
         self.btn_paste.grid(row=0, column=0, sticky="w")
@@ -123,7 +134,7 @@ class SquareDialog:
         try:
             from ..gui.widgets import Tooltip
             Tooltip(self.btn_paste, "分析頁的「複製方波的參數」（二極體效應 JDE、正負對折比較）複製的那一段：磁場、電流、溫度直接填進來")
-            Tooltip(self.btn_nb, "存成一份 .ipynb，在量測電腦的 Jupyter 從上往下跑：真的儀器用這一份量。做法和這裡一樣，磁場讀不到、不對都不會加電流")
+            Tooltip(self.btn_nb, "存成兩個檔（.ipynb 和 jde_square.py，要放在同一個資料夾），在量測電腦的 Jupyter 跑：真的儀器用這一份量。換樣品改 ①、換溫度改 ②，再按 ③ 一鍵量完。磁場讀不到、不對都不會加電流")
         except ImportError:
             pass
         w.bind("<Escape>", lambda e: w.destroy())
@@ -148,8 +159,9 @@ class SquareDialog:
         """排隊裡的設定 → 表單上的字。"""
         m, a = (lambda x: f"{1e3 * x:.6g}"), (lambda x: f"{1e6 * x:.6g}u")
         out = {"fields": ", ".join("~".join(m(b) for b in f) if isinstance(f, (tuple, list)) else m(f) for f in spec.get("fields") or []), "label": spec.get("label") or ""}
-        for key, fn in (("from", m), ("find_step", m), ("top", a), ("amp", a), ("wash", a), ("start", a), ("step", a), ("ivs", "{:g}".format), ("cycles", "{:g}".format), ("hold", "{:g}".format)):
-            out[key] = fn(spec[key]) if spec.get(key) not in (None, "") else ""
+        for key, fn in (("from", m), ("find_step", m), ("top", a), ("amp", a), ("wash", a), ("start", a), ("step", a), ("ivs", "{:g}".format), ("n_plus", "{:g}".format), ("n_minus", "{:g}".format), ("cycles", "{:g}".format), ("hold", "{:g}".format)):
+            v = spec.get(key, spec.get("points") if key in ("n_plus", "n_minus") else None)      # 以前排的：兩邊共用 points
+            out[key] = fn(v) if v not in (None, "") else ""
         return out
 
     def spec(self):
@@ -172,7 +184,7 @@ class SquareDialog:
             raise ValueError("方波要有電流源、磁場和一個電壓讀值：儀器設定裡少了 " + "、".join(t for x, t in ((I, "電流源"), (B, "磁場"), (V, "電壓")) if not x))
         return {"template": SQ.KEY, "sweep": I, "field": B, "read": V, "fields": SQ.parse_fields(self.ent["fields"].get()),
                 "from": num("from", "每次先走到", 1e-3), "find_step": num("find_step", "找的時候一格", 1e-3), "top": num("top", "電流最大 ±"), "amp": num("amp", "方波電流"), "wash": num("wash", "先洗磁通，掃到 ±"),
-                "start": num("start", "從多少開始試"), "step": num("step", "試的時候一格"), "ivs": num("ivs", "量完再掃 IV"), "cycles": num("cycles", "方波切"), "hold": num("hold", "每一邊停"),
+                "start": num("start", "從多少開始試"), "step": num("step", "試的時候一格"), "ivs": num("ivs", "量完再掃 IV"), "n_plus": num("n_plus", "方波 +I 讀"), "n_minus": num("n_minus", "方波 −I 讀"), "cycles": num("cycles", "方波交替"), "hold": num("hold", "每一邊停"),
                 "label": self.ent["label"].get().strip(), "folder": self.panel.ent["folder"].get().strip(), "new_db": self.panel.new_db.get()}
 
     def config(self, free=False):
@@ -205,7 +217,7 @@ class SquareDialog:
             ua = lambda x: SQ._ua(x).replace(" μA", "")          # noqa: E731
             todo = [f"{1e3 * f[0]:g} ~ {1e3 * f[1]:g} mT 一起找（{len(SQ.find_grid(f[0], f[1], self.nb_['find_step']))} 個磁場）" if find else SQ._mT(f)]
             todo += ["洗磁通"] if self.nb_["wash"] else []
-            todo += [f"試 {ua(self.nb_['start'])} ~ {ua(self.nb_['top'])} μA", f"方波 {self.nb_['cycles']} 輪"] + ([f"IV 各 {self.nb_['ivs']} 次"] if self.nb_["ivs"] else [])
+            todo += [f"試 {ua(self.nb_['start'])} ~ {ua(self.nb_['top'])} μA", f"方波 +{self.nb_['n_plus']}／−{self.nb_['n_minus']} 次 × {self.nb_['cycles']} 輪"] + ([f"IV {self.nb_['ivs']} 次"] if self.nb_["ivs"] else [])
             self.box.insert("end", f"{k}. {way}" + " → ".join(todo).replace("-", "−"))
         self.btn_nb.state(["!disabled"])
         try:
@@ -214,7 +226,7 @@ class SquareDialog:
             self.msg.configure(text=f"{len(self.nb_['fields'])} 個磁場，約 {SW.fmt_seconds(p['seconds'])}（照控制台的速率算）", foreground=LK.c("text"))
             self.btn.state(["!disabled"])
         except (ValueError, KeyError, TypeError) as e:        # 只有上限不合：notebook 照樣可以存
-            self.msg.configure(text=f"控制台不能排：{e}" + ("（模擬儀器的上限）" if self.con.mode == "sim" else "") + "。存成 notebook 沒有關係，那裡的上限是 I_MAX、B_TOP", foreground=LK.c("muted"))
+            self.msg.configure(text=f"控制台不能排：{e}" + ("（模擬儀器的上限）" if self.con.mode == "sim" else "") + "。存成 notebook 沒有關係，那裡的上限是 I_max、B_max", foreground=LK.c("muted"))
             self.btn.state(["disabled"])
         return self.nb_
 
@@ -247,17 +259,17 @@ class SquareDialog:
             self.msg.configure(text=f"✗ {e}", foreground=LK.c("error"))
             return None
         path = path or filedialog.asksaveasfilename(parent=self.win, title="方波的 notebook 存在哪", defaultextension=".ipynb", filetypes=[("Jupyter notebook", "*.ipynb")],
-                                                    initialdir=self.panel.ent["folder"].get() or None, initialfile=f"方波_{NB.VERSION}.ipynb")
+                                                    initialdir=self.panel.ent["folder"].get() or None, initialfile=f"JDE_{NB.version()}.ipynb")
         if not path:
             return None
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
+            moved = NB.save(path, text)
         except OSError as e:
             self.msg.configure(text=f"✗ 存不了：{e}", foreground=LK.c("error"))
             return None
         self._keep()
-        self.msg.configure(text=f"✓ 存好了：{os.path.basename(path)}。{NB.VERSION}：每一格第一行都有寫。在量測電腦的 Jupyter 先跑你的初始化，再從 ① 往下一格一格跑", foreground=LK.c("text"))
+        self.msg.configure(text=f"✓ 存好了：{os.path.basename(path)} 和 {NB.PROGRAM}（{NB.version()}），兩個要放在同一個資料夾。" + (f"原本那個 {NB.PROGRAM} 不一樣，改名成 {moved}。" if moved else "")
+                           + "在量測電腦先跑你的初始化，再跑 ① ② ③", foreground=LK.c("text"))
         return path
 
     def apply(self):

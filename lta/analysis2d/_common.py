@@ -13,6 +13,7 @@ import numpy as np
 from matplotlib import colormaps
 
 from ..core import gapless as GL
+from ..core import hues as HU
 from ..core.common import word_ink
 from ..core.measurement import at as at_label, is_field, plain, si_scale, tex_safe
 
@@ -2410,11 +2411,11 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0, s_label=""):
         if np.max(np.abs(run3)) <= 1.01 * step and np.max(np.abs(ds)) > 0:
             return [f"二極體效應：看不出來（ΔIc = Ic+ − |Ic−| 都在電流一格 {step / scale:.3g} {unit} 左右，右軸不畫）"]
     ax_r = ax.twinx()
-    ax_r.plot(*GL.join(S[o], d[o] / scale), "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
-    ax_r.axhline(0, color="C3", lw=0.7, ls=":", alpha=0.6, gid="nohover")
-    ink = word_ink("C3", ax_r)
+    ax_r.plot(*GL.join(S[o], d[o] / scale), "-", color=HU.ODD, lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
+    ax_r.axhline(0, color=HU.ODD, lw=0.7, ls=":", alpha=0.6, gid="nohover")
+    ink = word_ink(HU.ODD, ax_r)
     ax_r.set_ylabel(f"ΔIc ({unit})" if unit else "ΔIc", color=ink)
-    ax_r.tick_params(axis="y", color="C3", labelcolor=ink)
+    ax_r.tick_params(axis="y", color=HU.ODD, labelcolor=ink)
     m = float(np.nanmax(np.abs(d)))
     lim = 1.15 * m if m > 0 else (0.05 * top if top > 0 else scale)
     ax_r.set_ylim(-lim / scale, lim / scale)

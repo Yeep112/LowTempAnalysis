@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import hues as HU
 from . import measurement as M
 
-YELLOW, EDGE = "#f1c40f", "0.25"
+YELLOW, EDGE = HU.BAND, "0.25"
 CALM = 8.0                                                                   # 範圍要比每次的跳動寬幾倍（正中間離兩邊各四倍）
 
 
@@ -106,18 +107,21 @@ def words(w, cur, where=""):
 
 
 def code(who, T_K, B, mirror, I, lo, hi, say, hop, first):
-    """寫成 notebook 的參數（v2.220.0 起 JDE 頁、v2.221.0 起 1D 正負對折）：貼在 ① 設定那一格的最後面就好；手抄容易弄錯正負號、μA。
-    磁場是量的時候磁鐵設的值（沒有扣中心；T）。I_MAX 是安全的上限，不替使用者填，只寫至少要多大。"""
+    """寫成 notebook 的 ② 那一格（v2.223.0 起；以前是 ① 設定的幾行）：整段貼過去取代原本的就好；手抄容易弄錯正負號、μA。
+    磁場是量的時候磁鐵設的值（沒有扣中心；T），mirror = 對照那一邊。I_max 是安全的上限，不替使用者填，只寫至少要多大。"""
     ua = lambda x, k=4: f"{float(f'{1e6 * x:.{k}g}'):g}"      # noqa: E731    後面會接 e-6：不能自己又寫成 4.2e+02
-    out = [f"# 從 {who if who.endswith('）') else who + ' '}算的（LowTempAnalysis）。貼在 ① 設定那一格的最後面就好，會蓋掉上面同名的"]
-    out += [f"T_K      = {T_K:.4g}"] if T_K is not None else []
-    if B is not None and np.isfinite(B):
-        out.append(f"B_mT     = {1e3 * B:.4g}      # 走磁場那一格寫 at({1e3 * B:.4g})" + (f"；對照那一筆 at({1e3 * mirror:.4g})" if mirror is not None and np.isfinite(mirror) else ""))
-    out.append(f"I_b      = {ua(I)}e-6      # {ua(lo)} ~ {ua(hi)} μA 都可以；{say}")
+    at = {}
+    for b, tail in ((B, "建議的"), (mirror, "對照那一筆：有電阻的那一邊要對調")):
+        if b is not None and np.isfinite(b):
+            at.setdefault("minus" if b < 0 else "plus", (f"{1e3 * b:.4g}", tail))
+    rows = [("T", f"{T_K:.4g}" if T_K is not None else "0.0", "溫度 (K)" + ("" if T_K is not None else "：記得填"))]
+    rows += [(k, *at.get(k, ("None", "記得填 (mT)" if not at else "要對照就填 (mT)"))) for k in ("plus", "minus")]
+    rows.append(("I_b", ua(I) + "e-6", f"{ua(lo)} ~ {ua(hi)} uA 都可以；{say}"))
     if hop > 0:
-        out.append(f"V_TH     = {ua(hop / 2, 2)}e-6      # 最先跳的那一步大約 {M.si_text(hop, 'V', 2)} 的一半")
-    out.append(f"# I_MAX 自己決定（樣品能承受的上限）：至少要比 {ua(first)} μA 大一點，量之前的檢查才掃得到兩邊")
-    return "\n".join(out) + "\n"
+        rows.append(("V_th", ua(hop / 2, 2) + "e-6", f"最先跳的那一步大約 {M.si_text(hop, 'V', 2)} 的一半"))
+    out = [f"# 從 {who if who.endswith('）') else who + ' '}算的（LowTempAnalysis）。整段貼到方波 notebook 的 ② 那一格，取代原本的", "jde.this("]
+    out += [f"    {k:<5} = {v + ',':<12} # {tail}" for k, v, tail in rows]
+    return "\n".join(out + [")", f"# ① 的 I_max 自己決定（樣品能承受的上限）：至少要比 {ua(first)} uA 大一點，才掃得到兩邊"]) + "\n"
 
 
-COPIED = "已複製：貼在方波 notebook ① 設定那一格的最後面，磁場寫在走磁場那一格；或到 🔬 量測 → 1D →「方波…」按「貼上分析頁複製的參數」。I_MAX 沒有填，要自己決定"
+COPIED = "已複製：貼到方波 notebook 的 ② 那一格，取代原本的；或到 🔬 量測 → 1D →「方波…」按「貼上分析頁複製的參數」。I_max 沒有填，要自己決定"

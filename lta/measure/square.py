@@ -128,7 +128,8 @@ def check(cfg, spec, current=None, confirm=False):
     for f in clean["fields"]:
         if isinstance(f, tuple) and len(find_grid(f[0], f[1], clean["find_step"])) > MAX_FIND:
             raise SW.SpecError(f"{_mT(f[0])} ~ {_mT(f[1])} 每 {_mT(clean['find_step'])} 一格太多了（最多 {MAX_FIND} 個磁場）")
-    for key, what, lo, hi, usual in (("cycles", "切幾輪", 1, 10000, 20), ("points", "每一邊讀幾次", 1, 1000, 50), ("ivs", "量完再掃 IV 幾次", 0, 50, 0)):
+    both = num("points", "每一邊讀幾次", 1, True, 10000) if spec.get("points") not in (None, "") else 50      # v2.222.0 排的：兩邊一樣多，只寫一個數字
+    for key, what, lo, hi, usual in (("cycles", "交替幾輪", 1, 10000, 20), ("n_plus", "+I 讀幾次", 1, 10000, both), ("n_minus", "−I 讀幾次", 1, 10000, both), ("ivs", "量完再掃 IV 幾次", 0, 50, 1)):
         clean[key] = num(key, what, lo, True, hi) if spec.get(key) not in (None, "") else usual
     for key, what, usual in (("rest", "在 0 停多久", 1.0), ("wait", "加電流後等多久", 0.3), ("hold", "每一邊停多久", 8.0), ("iv_wait", "IV 每點等", 0.02), ("b_wait", "磁場到了再等", 10.0)):
         clean[key] = num(key, what, 0.0, top=600.0) if spec.get(key) not in (None, "") else usual
@@ -160,7 +161,7 @@ def iv_grid(clean):
 def points_of(clean):
     """每個磁場最多讀幾次（進度用；兩邊都有電阻就停，通常用不到這麼多）。"""
     rough, fine = 4 * len(ladder(clean, clean["step"])), 4 * len(ladder(clean, clean["fine"]))
-    return [(rough * len(find_grid(f[0], f[1], clean["find_step"])) if isinstance(f, tuple) else 0) + fine + 2 * clean["cycles"] * clean["points"] + 2 * clean["ivs"] * len(iv_grid(clean))
+    return [(rough * len(find_grid(f[0], f[1], clean["find_step"])) if isinstance(f, tuple) else 0) + fine + clean["cycles"] * (clean["n_plus"] + clean["n_minus"]) + 4 * clean["ivs"] * len(iv_grid(clean))
             for f in clean["fields"]]
 
 
@@ -173,8 +174,8 @@ def plan(cfg, spec, current=None, confirm=False):
     one = QUICK + clean["wait"] / 3 + 0.1 + up(0.5 * (clean["start"] + clean["top"]))
     rough, fine = (0.5 * 4 * len(ladder(clean, clean[k])) * one for k in ("step", "fine"))
     wash = 2 * (up(clean["wash"]) + WASH_POINTS * (clean["iv_wait"] + 0.02) + clean["rest"]) if clean["wash"] else 0.0
-    wave = 2 * ((clean["cycles"] + 8) * (clean["rest"] + clean["wait"] + up(clean["amp"] or 0.8 * clean["top"])) + clean["cycles"] * (clean["hold"] + 0.02 * clean["points"]))
-    ivs = 2 * clean["ivs"] * (len(iv_grid(clean)) * (clean["iv_wait"] + 0.02) + up(clean["top"]) + clean["rest"] + wash)
+    wave = 2 * ((clean["cycles"] + 8) * (clean["rest"] + clean["wait"] + up(clean["amp"] or 0.8 * clean["top"])) + clean["cycles"] * (clean["hold"] + 0.01 * (clean["n_plus"] + clean["n_minus"])))
+    ivs = 2 * clean["ivs"] * (2 * len(iv_grid(clean)) * (clean["iv_wait"] + 0.02) + up(clean["top"]) + clean["rest"] + wash)
     secs, here = 0.0, 0.0 if (current or {}).get(clean["field"]) is None else float(current[clean["field"]])
     for f in clean["fields"]:
         way = [clean["from"]] if clean["from"] is not None else []
@@ -308,17 +309,18 @@ class Runner:
             if self.e.job is not None:
                 self.e.job["phase"] = {"why": text, "note": True}
 
-    def sweep(self, sign, save):
-        """選做的 IV：0 → sign × top，每一點存檔。"""
-        self.rest()
-        prev = 0.0
-        for x in iv_grid(self.sp):
+    def sweep(self, sign, save, back=False):
+        """IV 的一段：0 → sign × top；back：接著從 sign × top → 0。每一點存檔。"""
+        grid = iv_grid(self.sp)
+        prev = sign * grid[-1] if back else 0.0
+        if not back:
+            self.rest()
+        for x in grid[::-1] if back else grid:
             self.must(self.e._step_to(self.sp["sweep"], prev, sign * x, self.o))
             prev = sign * x
             self.must(self.e._wait(self.sp["iv_wait"]))
             save(prev, self.volt())
             self.tick()
-        self.must(self.e._ramp_to(self.sp["sweep"], 0.0))
 
     def scale(self):
         """電壓超過多少算有電阻：填的；沒填就到最大電流讀一次，取它的 5 %（至少雜訊的 10 倍）。"""
@@ -423,18 +425,22 @@ class Runner:
         return amp
 
     def iv(self, B):
-        """選做：正、負各掃 ivs 次，分析頁「正負對折比較」畫成疊在一起的那張圖。每一條之前都先洗過；不洗的話照 + − − + 的順序，看得出會不會記得前一次掃的方向。
+        """正、負各掃 ivs 次，往外（0 → ±I）、往回（±I → 0）各存一筆（v2.223.0 起有往回走）：分析頁「超導二極體的 IV」四筆一起選就是論文那張圖。
+        每一邊之前都先洗過；不洗的話照 + − − + 的順序，看得出會不會記得前一次掃的方向。
         量完方波才做：掃 IV 會改變樣品的狀態。"""
         order = (([1, -1] if self.sp["wash"] else [1, -1, -1, 1]) * self.sp["ivs"])[:2 * self.sp["ivs"]]
         for n, s in enumerate(order):
             self.say(f"{_mT(B)} 量 IV：第 {n + 1} / {len(order)} 次")
             self.wash(s)
-            self.open("IV", [(self.xdb, "A", []), (self.ydb, "V", [self.xdb])], "IV_" + name_of(self.sp, self.temp, B) + f", I_0_I{'+' if s > 0 else '-'}", self.sp["sweep"], "A", {self.sp["read"]: "V"})
-            self.sweep(s, lambda i, v: self.add({self.xdb: i, self.ydb: v}, i, {self.sp["read"]: v}))
-            self.close()
+            sign = "+" if s > 0 else "-"
+            for back, tail in ((False, f"I_0_I{sign}"), (True, f"I_I{sign}_0")):
+                self.open("IV", [(self.xdb, "A", []), (self.ydb, "V", [self.xdb])], "IV_" + name_of(self.sp, self.temp, B) + f", {tail}", self.sp["sweep"], "A", {self.sp["read"]: "V"})
+                self.sweep(s, lambda i, v: self.add({self.xdb: i, self.ydb: v}, i, {self.sp["read"]: v}), back)
+                self.close()
+            self.must(self.e._ramp_to(self.sp["sweep"], 0.0))
 
     def wave(self, B, amp):
-        """0 → +amp 讀 points 次 → 0 → −amp 讀 points 次 … 輪流，連時間一起存（分析頁「±I 輪流切換」畫成電流、電壓兩個軸的那張圖）。先洗掉、切 2 輪不算。"""
+        """0 → +amp 讀 n_plus 次 → 0 → −amp 讀 n_minus 次 … 輪流，連時間一起存（分析頁「±I 輪流切換」畫成電流、電壓兩個軸的那張圖）。先洗掉、切 2 輪不算。"""
         sp, k = self.sp, 0
         self.say(f"{_mT(B)} 量方波：先切 2 輪不算")
         self.wash()
@@ -447,16 +453,16 @@ class Runner:
         run, t0 = self.writer.run_id, self.e.clock()
         for c in range(sp["cycles"]):
             self.say(f"{_mT(B)} 量方波：第 {c + 1} / {sp['cycles']} 輪")
-            for s in (1, -1):
+            for s, n in ((1, sp["n_plus"]), (-1, sp["n_minus"])):
                 self.rest()
                 self.must(self.e._ramp_to(sp["sweep"], s * amp))
                 self.must(self.e._wait(sp["wait"]))
-                for _n in range(sp["points"]):
+                for _n in range(n):
                     v = self.volt()
                     self.add({"count": k, self.xdb: s * amp, self.ydb: v, "elapsed_time": self.e.clock() - t0}, k, {sp["read"]: v, sp["sweep"]: s * amp})
                     k += 1
                     self.tick()
-                    self.must(self.e._wait(sp["hold"] / sp["points"]))
+                    self.must(self.e._wait(sp["hold"] / n))
         self.close()
         self.waves.append(run)
         self.e.note(f"run {run}：{_mT(B)} 的方波，{sp['cycles']} 輪")

@@ -13,6 +13,13 @@ NAMES = ("text", "muted", "faint", "ok", "error", "warn", "info", "accent", "sof
          "border", "real_bg", "real_line", "real_ink", "plot1", "plot2")
 
 
+def sign(side):
+    """+I（1）、−I（−1）的顏色：和分析頁、存出來的 notebook 同一套（core/hues.py，v2.223.0）；深色版面亮一點。"""
+    from ..core import hues as HU
+    from ..gui import theme as T
+    return T.mix_color(HU.SIGN[side], "#ffffff", 0.35) if T.DARK else HU.SIGN[side]
+
+
 def c(name):
     """量測介面用的顏色。name：text 一般字、muted 說明小字、faint 做完的／不重要的、ok、error、warn、
     info 提示（主題的主色）、accent 主色、soft 主色的淡底、on_accent 主色上面的字、card／field／bg／border、

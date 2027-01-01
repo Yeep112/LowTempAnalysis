@@ -18,6 +18,7 @@ from functools import lru_cache
 import numpy as np
 
 from ..core import evenout as EO
+from ..core import hues as HU
 from ..core import limits as LM
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis, sharp
@@ -44,7 +45,7 @@ OVR_SHORT = {"edge_method": "method", "edge_thr": "thr", "edge_min_step": "min_s
              "edge_despike": "despike", "edge_smooth": "smooth"}
 METHOD_SHORT = {"peak": 0, "峰": 0, "half": 1, "中間": 1, "threshold": 2, "門檻": 2}
 PHI0 = 2.067833848e-15
-COL_P, COL_N = "#f59e0b", "#9ca3af"
+COL_P, COL_N = HU.ON_MAP[1], HU.ON_MAP[-1]                # 疊在色圖上面的；右邊那張用 HU.SIGN
 
 METHOD_TIP = ("dV/dI 的峰：超導 → 正常的那條亮線，用峰頂附近三點的拋物線找真正的峰頂（線比較平順）；亮線不夠明顯時自動改用「升到中間」。\n"
               "R 升到中間：R 從超導（R_s）升到正常態（R_n）一半的地方，雜訊大、亮線糊掉時比較穩。\n"
@@ -1091,7 +1092,7 @@ def ic_edges(fig, items, p):
     if has_right and right == RIGHTS[3]:                              # 振盪的頻譜：橫軸 1/ΔB，峰的位置 = 週期
         axr = fig.add_subplot(gs[0, 1])
         for key, q in periods.items():
-            col, lab = (COL_P, "I>0") if key == "p" else (COL_N, "I<0")
+            col, lab = (HU.PLUS, "I>0") if key == "p" else (HU.MINUS, "I<0")
             if q is None:
                 continue
             a_ = q["spec_a"] / (np.nanmax(q["spec_a"][q["spec_f"] >= 0.5 * q["f"]]) or 1.0)
@@ -1122,7 +1123,7 @@ def ic_edges(fig, items, p):
         allv = np.concatenate([np.abs(c[0]) for c in curves.values()]) if curves else np.array([np.nan])
         cs, cu = current_unit(allv)
         for key, (y, env) in curves.items():
-            col, lab = (COL_P, "Ic+") if key == "p" else (COL_N, "|Ic−|")
+            col, lab = (HU.PLUS, "Ic+") if key == "p" else (HU.MINUS, "|Ic−|")
             ya, ea = np.abs(y), np.abs(env)
             wk = np.asarray(ex["w" + key], bool)
             yy = ya if right == RIGHTS[0] else ya - ea
