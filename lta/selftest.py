@@ -10424,6 +10424,63 @@ def _grid(x, y, Z, xn, yn, zn, mode="other"):
     return M.Map2D(M.Axis(*xn, s), M.Axis(*yn, f), M.Axis(*zn, Z), mode)
 
 
+def _rows_on_top(app, root, pump):
+    """v2.227.0（使用者 2027-01-02 的截圖）：一列一個溫度，每一列都疊在第一列。這裡排不出那種情況，所以故意把自動排版弄壞（每一列都放到第一列）：
+    畫面上要自己排開，而且真的有重畫；排版恢復之後就照自動的。"""
+    from .gui import panels as PN
+    from .gui import theme as T
+    try:
+        from matplotlib.layout_engine import ConstrainedLayoutEngine as Eng
+    except ImportError:                                    # matplotlib 3.5 沒有可以換的排版
+        return
+    guard, hits = Eng.execute, []
+    assert getattr(guard, "_lta_guard", False)
+    real = next(c.cell_contents for c in guard.__closure__ if callable(c.cell_contents) and getattr(c.cell_contents, "__name__", "") == "execute")
+
+    def bad(self, fig):
+        out = real(self, fig)
+        mains = [a for a in fig.axes if PN.spec_of(a) is not None]
+        for k, a in enumerate(mains):
+            p, q = a.get_position(), mains[k % 2].get_position()
+            a._set_position([p.x0, q.y0, p.width, q.height])
+        hits.append(PN.on_top(fig))
+        return out
+
+    def fresh(what):
+        hits.clear()
+        app._layout_memo.clear()
+        app._layout_known.clear()
+        app.plot()
+        pump(lambda: (hits or what == "恢復") and PN.on_top(app.fig) == 0, what, extra=40)
+    assert PN.on_top(app.fig) == 0 and len(app.fig.axes) == 8
+    try:
+        Eng.execute = bad                                  # 排完才跑掉：畫面上的第二道
+        fresh("疊在一起的自己排開")
+        late = list(hits)
+        Eng.execute = bad
+        PN.guard_layout()                                  # 排的時候就看：存圖、PPT 也一樣
+        fresh("排版的時候就排開")
+        import io
+        app.fig.savefig(io.BytesIO(), format="png", dpi=60)
+        assert PN.on_top(app.fig) == 0, "存圖也不能疊"
+        app.canvas.draw()
+    finally:
+        Eng.execute = guard
+    hits[:] = late
+    assert hits[0] == 6, hits
+    w = app.canvas.get_tk_widget()
+    shot = np.asarray(app.canvas.buffer_rgba())
+    top, low = (float(shot[int(len(shot) * a):int(len(shot) * b)].std()) for a, b in ((0.05, 0.5), (0.5, 0.95)))
+    assert low > 0.4 * top, ("排開之後要重畫：下面那幾列不能是空的", top, low)
+    r = app.canvas.get_renderer()
+    for a in app.fig.axes:                                 # 標題、軸名稱不能壓到別張圖
+        for t in (a._left_title, a.xaxis.label):
+            b = t.get_window_extent(r)
+            assert not any(o is not a and min(b.x1, o.bbox.x1) - max(b.x0, o.bbox.x0) > 1 and min(b.y1, o.bbox.y1) - max(b.y0, o.bbox.y0) > 1 for o in app.fig.axes), (t.get_text(), T.PX, w.winfo_height())
+    fresh("恢復")
+    assert PN.on_top(app.fig) == 0
+
+
 def _run_page(name, items, size=(9, 6), layout="constrained", **kw):
     """用功能的名稱（或開頭）真的跑一次 → Result；圖在 res.fig_。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -21310,6 +21367,7 @@ def run_gui_looks(rep, timeout=60):
                 assert len(tall) >= (2 if name.startswith("切換") else 3) and min(tall) >= T.px(app.FLAT_PX), (size, name, [round(v) for v in tall], app.fig.bbox.height)
                 H0 = app.fig.bbox.height
                 assert H0 <= app.plot_host.winfo_height() + 3 or app._vscroll.winfo_manager(), "比畫面高就要有捲軸"
+                app._grow_wait = True                       # 上一張等過視窗變高（v2.227.0）：這一張又先畫到小的，不能直接再加高
                 app._schedule_plot(delay=1)
                 drawn()
                 assert abs(app.fig.bbox.height - H0) <= 3, ("再畫一次不能又長高", name, H0, app.fig.bbox.height)
@@ -21446,6 +21504,9 @@ def run_gui_light(db_path, runs, rep, folder=None, timeout=60):
                 r_, (w_, h_) = app.canvas.get_renderer(), app.fig.bbox.size
                 boxes = [(t.get_text(), t.get_window_extent(r_)) for ax in app.fig.axes if ax.get_visible() for t in (ax.xaxis.label, ax.yaxis.label) if t.get_text().strip()]
                 out += [f"「{s_}」超出圖外 {[round(v) for v in b_.extents]}／{w_:.0f}×{h_:.0f}" for s_, b_ in boxes if b_.x0 < -0.5 or b_.y0 < -0.5 or b_.x1 > w_ + 0.5 or b_.y1 > h_ + 0.5]
+            from .gui import panels as PN
+            if PN.on_top(app.fig):                                                          # v2.227.0
+                out.append(f"{PN.on_top(app.fig)} 張疊在別張上面")
             if app._flat_need() > app.fig.bbox.height + 4:                                  # v2.170.0：加高往下捲之後還是有一張太矮
                 out.append(f"有一張被壓扁 {[round(ax.bbox.height) for ax in app._primary_axes()]}（整張 {app.fig.bbox.height:.0f}）")
             return [f"{a.name}（{where}）：{m}" for m in out]
@@ -23220,6 +23281,10 @@ def run_gui_sets(rep, timeout=60):
             app.select_run_ids([*ids[:2], *runs, *ids[-2:]])
             pump(lambda: getattr(app.fig, "_lta_rowed", False) and "3.3 K" in str(app.result.text), "三個溫度：一列一個", extra=30)
             assert lit() == ["rows"] and list(app._pair_ways) == ["rows", "over"] and len([a for a in app.fig.axes if "　" in a.get_title(loc="left") or "\n" in a.get_title(loc="left")]) == 3
+            _rows_on_top(app, root, pump)
+            app.select_run_ids([*ids[:2], *runs[:4], *ids[-2:]])              # 中間那個溫度只選了幾趟：亮的還是「一列一個」（v2.227.0；以前亮「疊在一起」）
+            pump(lambda: getattr(app.fig, "_lta_rowed", False) and f"{runs[4]}" not in str(app.fig.axes[2].get_title(loc="left")), "只選幾趟", extra=30)
+            assert lit() == ["rows"] and PB.arranged(app) == "rows", lit()
             # 微分色圖：+I、−I 一起選 → 一張從 −I 到 +I；每一個 peak 都標；只選一筆 → 只有那一邊（使用者 20:21「想同時看微分圖」、21:00「有數個peak都要能判斷」）
             GU.goto_feature(app, next(a.name for a in app.analyses["2D"] if a.name.startswith("色圖（微分")))
             span = lambda: sorted(app.fig.axes[0].get_ylim())      # noqa: E731

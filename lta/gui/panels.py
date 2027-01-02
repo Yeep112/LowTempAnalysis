@@ -160,6 +160,61 @@ def visible_groups(fig):
     return [g for g in groups(fig) if g["main"].get_visible()]
 
 
+def on_top(fig):
+    """幾張圖疊在別張上面（v2.227.1）：格子沒有重疊、畫出來的位置卻蓋住一半以上。左右 Y 軸、小插圖本來就在同一格，不算。"""
+    have = []
+    for ax in fig.axes:
+        sp = spec_of(ax)
+        if sp is not None and ax.get_visible() and ax.get_in_layout() and getattr(ax, "_colorbar_info", None) is None and not is_blank(ax):
+            have.append((sp.get_position(fig), ax.get_position(original=True)))
+
+    def over(a, b):
+        w, h = min(a.x1, b.x1) - max(a.x0, b.x0), min(a.y1, b.y1) - max(a.y0, b.y0)
+        return w * h / max(min(a.width * a.height, b.width * b.height), 1e-12) if w > 0 and h > 0 else 0.0
+    return sum(any(over(p, q) > 0.5 and over(s, t) < 0.01 for t, q in have[:k]) for k, (s, p) in enumerate(have))
+
+
+def seat(fig, px=1.0):
+    """照格子把每張圖放好，留固定的邊（標題、刻度、軸名稱放得下）；自動排版排壞的時候用。"""
+    W, H = (float(v) for v in fig.bbox.size)
+    mains = [a for a in fig.axes if spec_of(a) is not None and a.get_visible()]
+    rows = max((spec_of(a).get_topmost_subplotspec().get_gridspec().nrows for a in mains), default=1)
+    top, low, gap = 62 * px / H, 52 * px / H, 78 * px / H
+    left, right = min(74 * px / W, 0.2), min(16 * px / W, 0.05)
+    each = max((1 - top - low - gap * (rows - 1)) / rows, 0.3 / rows)
+    was = {k: getattr(fig.subplotpars, k) for k in ("left", "right", "top", "bottom", "wspace", "hspace")}
+    fig.subplotpars.update(left=left, right=1 - right, top=1 - top, bottom=low, hspace=min(gap / each, 2.0), wspace=0.28)
+    try:
+        for ax in mains:
+            ax._set_position(spec_of(ax).get_position(fig))
+    finally:
+        fig.subplotpars.update(**was)
+
+
+def guard_layout():
+    """自動排版（constrained）每次排完都看一次有沒有疊在一起，疊了就照格子自己放（seat）。畫面、存圖、PPT、HTML 都走這裡。重複叫沒關係。"""
+    try:
+        from matplotlib.layout_engine import ConstrainedLayoutEngine as Eng
+    except ImportError:                                 # matplotlib 3.5：沒有這一個，畫面上由 app._unstack 看
+        return
+    real = Eng.execute
+    if getattr(real, "_lta_guard", False):
+        return
+
+    def execute(self, fig):
+        out = real(self, fig)
+        try:
+            n = on_top(fig)
+            if n:
+                seat(fig, float(fig.dpi) / 100)
+                fig._lta_seated = n
+        except Exception:
+            _swallowed()
+        return out
+    execute._lta_guard = True
+    Eng.execute = execute
+
+
 def _cells(spec):
     return range(spec.rowspan.start, spec.rowspan.stop), range(spec.colspan.start, spec.colspan.stop)
 

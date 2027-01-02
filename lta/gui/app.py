@@ -329,6 +329,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.perf = PerfLog(root)             # 效能紀錄（只存在這台電腦；AI 連線可以讀）
         self._t_init = time.time()
         self._layout_saved = None             # 排版凍結（_freeze_layout）時存的排版引擎
+        from . import panels as _PN
+        _PN.guard_layout()                   # 排版排壞（好幾張疊在一起）就自己排（v2.227.0）
         self._layout_memo = {}                # 圖的結構 → 上次完整排版的子圖位置（快速預覽用）
         self._layout_known = {}               # (圖的結構, 座標範圍) 和 (圖的結構, 圖上影響排版的字) → 完整排版的位置：排過的就不用再排、再畫一次
         self._last_draw = (0.0, False)
@@ -4789,6 +4791,30 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return False
         return all(abs(a - b) < 1e-6 for ax in prim for a, b in zip(ax.get_position(original=True).bounds, ax.get_subplotspec().get_position(fig).bounds))
 
+    def _unstack(self):
+        """兩張不同格子的圖疊在同一個地方（使用者 2027-01-02 的截圖：一列一個溫度，每一列都跑到第一列）→ 照格子自己排一次（v2.227.0）。
+        自動排版排完就先看過了（panels.guard_layout）；這裡是第二道：排完之後才跑掉的。有發生就記在流暢度紀錄（哪一版的 matplotlib），才找得到為什麼。"""
+        from . import panels as PN
+        n = PN.on_top(self.fig)
+        said = self.fig.__dict__.pop("_lta_seated", 0)
+        key = (id(self.fig), id(self.result), tuple(int(v) for v in self.fig.bbox.size))
+        if n and self.__dict__.get("_unstacked") == key:                     # 同一張圖只排一次：還是疊著就不是排版的問題，不要一直重畫
+            return 0
+        if not n and not said:
+            return 0
+        if n:
+            self._unstacked = key
+            PN.seat(self.fig, T.PX)
+            self.root.after(1, lambda: None if self._dead else self.canvas.draw_idle())      # 這一次畫完才排下一次（_draw_now 最後會取消已經排的）
+        try:
+            import kiwisolver
+            import matplotlib
+            self.perf.record("overlap", s=0.0, what=f"{n or said} 張疊在一起，改用自己的排法（{'排完之後才跑掉' if n else '自動排版排壞'}）", n_axes=len(self.fig.axes),
+                             px=round(float(T.PX), 2), mpl=matplotlib.__version__, kiwi=kiwisolver.__version__, size=[int(v) for v in self.fig.bbox.size])
+        except Exception:
+            _swallowed()
+        return n or said
+
     FLAT_PX, FLAT_WANT = 90, 125           # 座標軸矮到這樣就看不出東西；加高到最矮的那張有這麼高（再乘螢幕縮放）
 
     @_as_drawn
@@ -4848,6 +4874,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._range_follow_view()
             except Exception:
                 _swallowed()
+        if getattr(event, "canvas", None) is self.canvas and not getattr(self, "_freeze_after_draw", False):
+            try:
+                self._unstack()                            # 快速預覽、捲動後的重畫也看一次
+            except Exception:
+                _swallowed()
         if getattr(self, "_freeze_after_draw", False) and getattr(event, "canvas", None) is self.canvas:
             self._freeze_after_draw = False
             try:
@@ -4858,6 +4889,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         self._grow_job = self.root.after(30, self._grow_plot) if failed else self.root.after(1, lambda: self._grow_plot(flat))
                     self._freeze_layout()
                     return
+                self._grow_wait = False                    # 排好了：下次又先畫到小的那一張，要重新等一次，不是直接再加高
+                self._unstack()
                 self._freeze_layout()
                 try:
                     self._tidy_after_draw()

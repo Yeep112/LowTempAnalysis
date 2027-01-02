@@ -139,7 +139,8 @@ def turns(app, got=None):
 def arranged(app):
     """JDE 頁現在好幾個溫度（同一次量測的好幾趟）怎麼排 → "rows"（一列一個）、"over"（疊在一起）、"avg"（好幾趟平均成一條）；只有一個溫度、一趟 → ""。"""
     got = sets(app)
-    n = sum(s == "on" for _t, _i, s in got)
+    picked = {i.run_id for i in app._selected_infos()}
+    n = sum(s == "on" or s == "half" and not one_side(app, tuple(r for r in ids if r in picked)) for _t, ids, s in got)      # 好幾趟只選了幾趟的溫度也有一列（v2.227.0）
     if n < 2 and turns(app, got) is not None:
         way = app.current_param("jde_rows")
         return "avg" if app.current_param("jde_avg") else {TM.WAYS[1]: "rows", TM.WAYS[2]: "over"}.get(way, "avg")
