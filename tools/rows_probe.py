@@ -31,14 +31,19 @@ spec = [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage", "V", [
 
 
 def more(add, rng):
-    ids, B, I = [], np.linspace(-12, 12, 61), np.linspace(0, 3e-4, 121)
+    ids, B = [], np.linspace(-15, 15, 121)
     for k in range(14):
         s = 1 if k % 2 == 0 else -1
-        Tk, f = (1.6, 1.0) if k < 8 else (1.9, .85) if k < 12 else (2.1, .7)
-        c = f * 1.2e-4 * (1 + .25 * np.exp(-((B - s * .8) / 2.4) ** 2)) * (1 + rng.normal(0, .01, 61))
-        V = np.where(I > c[:, None], 9e-4 + 9 * (I - c[:, None]), 0) + rng.normal(0, 4e-7, (61, 121))
-        b, i = np.meshgrid(1e-3 * B, s * I, indexing="ij")
-        ids.append(add("IV vs By", f"IV_I+_1, V+_2, V-_3, I-_4, T_{Tk}K, By, I_0_I{'+' if s > 0 else '-'}", spec, ["y_field", "appl_current", "meas_voltage"], np.column_stack([a.ravel() for a in (b, i, s * V)])))
+        Tk, f = (1.6, 1 - .02 * (k // 2)) if k < 8 else (1.9, .85) if k < 12 else (2.1, .7)
+        c = f * 1.2e-4 * (1 + .25 * np.exp(-((B - s * .8) / 2.4) ** 2)) * (1 + rng.normal(0, .012, 121))
+        if k > 11:
+            c[rng.integers(0, 121, 8)] *= 0.4
+        rows = []
+        for b, c_ in zip(B, c):
+            I = np.r_[np.linspace(0, .8 * c_, 10), np.linspace(.82 * c_, 1.15 * c_, int(rng.integers(38, 46))), np.linspace(1.2 * c_, 3e-4, 18)]
+            V = np.where(I > c_, 9e-4 + 9 * (I - c_), 0) + rng.normal(0, 4e-7, len(I)) + 2e-6
+            rows.append(np.column_stack([np.full(len(I), 1e-3 * b), s * I, s * V]))
+        ids.append(add("IV vs By", f"IV_I+_1, V+_2, V-_3, I-_4, T_{Tk}K, By, I_0_I{'+' if s > 0 else '-'}, from -16mT", spec, ["y_field", "appl_current", "meas_voltage"], np.vstack(rows)))
     return dict(rows=ids)
 
 
@@ -48,7 +53,8 @@ import lta.gui.app as A_, lta.gui.widgets as W_
 for m in (A_, W_):
     m.notes_dialog = lambda *a, **k: None
 App._auto_update = App._prompt_update = lambda *a, **k: None
-root = tk.Tk(); prepare(root); root.geometry("1900x1000+0+0")
+from lta.gui import theme as T_
+root = tk.Tk(); T_._BASE_DPI = 144.0; prepare(root); root.geometry("1900x1000+0+0")
 app = App(root, path); app.gui_settings["auto_update_check"] = False
 
 
@@ -67,14 +73,22 @@ def state(tag):
 
 try:
     pump(6)
-    from lta.analysis2d import diode as D, _temps as TM
+    from lta.analysis2d import diode as D, _temps as TM, ic_trace as IT
+    from lta.gui import theme as T
+    print("PX", T.PX, root.winfo_screenwidth(), root.winfo_screenheight(), flush=True)
+    app.plot_style["grid"] = False
+    app.set_ui_mode("完整"); pump(1)
+    app.set_pipeline({"on": True, "steps": [{"key": "offset", "how": "超導平台（自動找）"}]})
     app.select_run_ids(ids[:2]); pump(4); app.features.select(D.NAME); pump(5); state("one")
-    app.select_run_ids(ids); pump(6); state("three T")
-    app.select_run_ids(ids[2:12]); pump(5); app.set_params({"jde_rows": TM.WAYS[1]}); pump(5); state("two T rows")
-    app.select_run_ids(ids); pump(5); state("three again")
-    app.set_pipeline({"on": True, "steps": [{"key": "offset", "how": "超導平台（自動找）"}]}); pump(5); state("plateau")
-    app.plot(); pump(4); state("again")
-    root.geometry("1500x900+0+0"); pump(4); state("smaller")
+    app.select_run_ids(ids); pump(7); state("three T")
+    for k in range(4):
+        app.plot(); pump(3); state(f"again {k}")
+    app.select_run_ids(ids[2:10]); pump(6); state("two T")
+    app.select_run_ids(ids[:12]); pump(6); state("two T b")
+    app.select_run_ids(ids[2:]); pump(6); state("three T b")
+    app.features.select(IT.NAME); pump(6); state("trace")
+    for k in range(5):
+        app.plot(); pump(2.5); state(f"trace {k}")
 except Exception:
     traceback.print_exc()
 os._exit(0)
