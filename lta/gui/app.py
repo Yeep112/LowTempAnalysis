@@ -4642,6 +4642,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._last_draw = (time.perf_counter() - t, True)
         else:
             self._relayout_next()                        # 這次要排版；畫完自動凍結（之後的互動不再重算排版）
+            if self._shape() in self.__dict__.get("_two_pass", ()):
+                self._layout_once()
             c.draw()
             self._last_draw = (time.perf_counter() - t, False)
         self._cancel_idle_draw()
@@ -4710,9 +4712,27 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if n == 3 and self._slide_labels():
                 self.root.after(20, lambda: None if self._dead else self.canvas.draw_idle())
             return
-        if not (self._tidy_legends(drawn=True) or self._label_cut()):
-            return
+        if not self._tidy_legends(drawn=True):
+            if not self._label_cut():
+                return
+            twice = self.__dict__.setdefault("_two_pass", set())
+            twice.clear() if len(twice) > 60 else None
+            twice.add(self._shape())                     # 這種圖、這個大小要排兩次：下次先排好再畫，只畫一次
         self.root.after(20, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
+
+    def _shape(self):
+        return self.current[self.category].name, len(self.fig.axes), tuple(int(v) for v in self.fig.bbox.size)
+
+    def _layout_once(self):
+        """先排一次、不畫（v2.230.0）：窄的視窗第一次排，色條的名稱會超出圖，要再排一次才對。沒有快速預覽的舊 matplotlib 3.5 以前每換一筆都整張畫兩次。"""
+        try:
+            old = getattr(self.fig, "execute_constrained_layout", None)
+            if old is not None and self.fig.get_constrained_layout():
+                old(self.canvas.get_renderer())
+            elif old is None and self.fig.get_layout_engine() is not None:
+                self.fig.get_layout_engine().execute(self.fig)
+        except Exception:
+            _swallowed()
 
     @_as_drawn
     def _label_cut(self):

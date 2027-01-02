@@ -24257,6 +24257,14 @@ def run_gui_days(rep, timeout=60):
             tree.yview_moveto(0.2)
             match("照溫度排")
             assert len(rail.blocks) > 6
+            # 清單的高度一個像素一個像素試過一整列：最後一列只露出一點點也要對得上（v2.230.0：Mac 雲端那台剛好露出 1 個像素，多畫了一塊沒有列的日期）
+            size, tall = (root.winfo_width(), root.winfo_height()), tree.bbox(next(i for i in tree.get_children() if tree.bbox(i)))[3]
+            for cut in range(1, tall + 1):
+                root.geometry(f"{size[0]}x{size[1] - cut}")
+                root.update()
+                match(f"矮 {cut} 像素")
+            root.geometry(f"{size[0]}x{size[1]}")
+            pump(extra=20)
             app._sort = keep
             app.gui_settings["tree_sort"] = list(keep)
             app._fill_tree()
@@ -24575,6 +24583,26 @@ def run_gui_measure(rep, timeout=60):
             app.canvas.draw()
             W_, H_ = app.fig.bbox.size
             assert all(abs(a_ - b_) * k_ < 1.5 for p_, q_ in zip(quick, [ax.get_position().bounds for ax in app.fig.axes]) for a_, b_, k_ in zip(p_, q_, (W_, H_, W_, H_))), "省掉的那一次排版，結果要一樣"
+            # 窄的視窗（v2.230.0）：色條的名稱要排兩次才放得下，也是排過就記得、只畫一次（舊的 matplotlib 3.5 以前每換一筆都整張畫兩次）
+            big = root.winfo_width(), root.winfo_height()
+            root.geometry("1200x720")
+            rest(0.6)
+            for rid in (pos, neg, pos, neg):
+                pick(rid)
+                gui_settle(app, root)
+            n_ = [0]
+            app.canvas.draw = lambda *a_, **k_: (n_.__setitem__(0, n_[0] + 1), real_draw(*a_, **k_))[1]
+            try:
+                for rid in (pos, neg, pos):
+                    rest(0.35)
+                    n_[0] = 0
+                    pick(rid)
+                    rest(0.8)
+                    assert n_[0] == 1 and not app._label_cut(), ("窄的視窗也只畫一次、名稱沒有超出去", rid, n_, app.canvas.get_width_height())
+            finally:
+                app.canvas.__dict__.pop("draw", None)
+            root.geometry(f"{big[0]}x{big[1]}")
+            rest(0.6)
             # ⑤ 縮成圖示的左欄：選到的、變淡的跟著變；1D ↔ 2D 各留一排
             on2 = dict(app._rail_items)
             page = app._rail_pages["2D"]["frame"]

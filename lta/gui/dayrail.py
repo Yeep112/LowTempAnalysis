@@ -207,7 +207,7 @@ class Rail:
             while k < len(self.blocks):
                 day, a, b = self.blocks[k]
                 top, end = y0 + (a - first) * h, y0 + (b - first) * h
-                if top >= H:
+                if top >= H - 1:                           # 只露出 1 個像素的列看不到，日期也不畫（v2.230.0）
                     break
                 self._block(words(day, b - a, today, years), max(top, y0), min(end, H), top < y0, end > H, h, W, tint(cat if only else "", cat if day in picked else ""))
                 self.seen.append((max(top, y0), min(end, H), day, a, b))
