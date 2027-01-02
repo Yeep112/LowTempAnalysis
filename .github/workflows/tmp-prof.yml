@@ -1,0 +1,22 @@
+name: tmp-prof
+on:
+  push:
+    branches: [claude/rows-probe]
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: "3.13", pkgs: "numpy scipy matplotlib openpyxl" }
+          - { os: windows-latest, python: "3.11", pkgs: "numpy scipy matplotlib==3.10.* openpyxl" }
+          - { os: windows-latest, python: "3.12", pkgs: "numpy scipy matplotlib==3.9.* openpyxl" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: python -m pip install ${{ matrix.pkgs }}
+      - run: python -X utf8 tools/rows_probe.py
+        env: { PYTHONIOENCODING: utf-8 }
