@@ -596,6 +596,11 @@ def _wave(app):
     return RP.open_wave(app)
 
 
+def _mean(app):
+    from ..core import meanof as MO
+    MO.switch(not MO.on())(app)
+
+
 def _scan_nb(app):
     """掃場 2D 的 notebook（v2.225.0）。"""
     from .scan_nb_ui import open_window
@@ -651,7 +656,7 @@ def action_map(app):
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
-            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "autopage": lambda: _wave_page(app), "scan_nb": lambda: _scan_nb(app), "setrail": lambda: app.set_set_rail(not app.gui_settings.get("set_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app), "wave": lambda: _wave(app),
+            "mean": lambda: _mean(app), "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "autopage": lambda: _wave_page(app), "scan_nb": lambda: _scan_nb(app), "setrail": lambda: app.set_set_rail(not app.gui_settings.get("set_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app), "wave": lambda: _wave(app),
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),

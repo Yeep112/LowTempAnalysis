@@ -1,4 +1,4 @@
-"""掃場 2D（磁場 × 電流 → 電壓）的一格版 notebook，「以下不用改」的那一段（v2.225.0 起；V18 = v2.226.0）。
+"""掃場 2D（磁場 × 電流 → 電壓）的一格版 notebook，「以下不用改」的那一段（v2.225.0 起；V18 = v2.226.0；V19 = v2.228.0：可以自己反過來掃）。
 
 正本在這裡；上面的設定在 scan2d_nb.py，存 notebook 的時候接在一起。那一格最後一行是 scan_start()；這個檔案自己 import 只有定義、不會動。
 做法（每一條都是為了量得準、又不要太久）：
@@ -13,10 +13,10 @@
 # flake8: noqa
 from __future__ import annotations
 
-VERSION = "V18"
+VERSION = "V19"
 
 # 〔存 notebook 的時候拿掉這一段：最上面的設定，寫在這裡只是讓這個檔案讀得懂〕
-DO = T_K = I_MAX = I_LIMIT = V_LIMIT = B = B_FROM = WAY = POINTS = FINE = LOW = PEAKS = PASSES = COMPARE = REPEAT = FAST = TEMP = T_TOL = SRC = VOLT = FIELD = WAIT = REST = B_WAIT = None
+DO = T_K = I_MAX = I_LIMIT = V_LIMIT = B = B_FROM = WAY = POINTS = FINE = LOW = PEAKS = PASSES = BACK = COMPARE = REPEAT = FAST = TEMP = T_TOL = SRC = VOLT = FIELD = WAIT = REST = B_WAIT = None
 CONTACTS = NOTE = ""
 # 〔到這裡〕
 import os
@@ -41,7 +41,7 @@ def scan_long(sec):
 
 def scan_name(way):
     tail = {"+": "I_0_I+, ", "-": "I_0_I-, ", "full": ""}[way]
-    return f"IV_{CONTACTS}, T_{T_K:g}K, B{scan_axis}, {tail}" + (f"{NOTE}, " if NOTE else "") + f"from {B[0] if from_ is None else from_:g}mT"
+    return f"IV_{CONTACTS}, T_{T_K:g}K, B{scan_axis}, {tail}" + (f"{NOTE}, " if NOTE else "") + f"from {fields_[0] if from_ is None else from_:g}mT"
 
 
 def scan_kelvin(name):
@@ -560,23 +560,26 @@ def scan_sets(want, only=None, way=None):
     for T in sorted({scan_kelvin(n) for _r, n in rows} - {None}):
         if only is not None and T != only:
             continue
-        took, data, up, looked = [], [], way, 0                          # only、way：只看這個溫度、這個掃場方向（True = 往上）
-        for run, _n in [q for q in rows if scan_kelvin(q[1]) == T][::-1]:    # 從最新的往回找
-            full = {w for d in data for w in "+-" if d[w]} == {"+", "-"}
-            if want == "auto" and (looked >= (12 if way is None else 30) or full and took[-1] - run > 2):
+        for ask in ((way,) if way is not None or want != "auto" else (B[1] > B[0], None)):      # 反過來掃的也有：先拿和 B 同一個方向的，每個溫度同一個方向才能比；沒有才拿另一個
+            took, data, up, looked = [], [], ask, 0                      # only、way：只看這個溫度、這個掃場方向（True = 往上）
+            for run, _n in [q for q in rows if scan_kelvin(q[1]) == T][::-1]:    # 從最新的往回找
+                full = {w for d in data for w in "+-" if d[w]} == {"+", "-"}
+                if want == "auto" and (looked >= (12 if way is None and ask is None else 30) or full and took[-1] - run > 2):
+                    break
+                looked += 1
+                print(f"\r讀 {T:g} K 的 run {run} …          ", end="", flush=True)
+                try:
+                    one = scan_read(run)
+                except Exception as e:                                       # 一筆讀不了：跳過，其他照看
+                    one = None
+                    print(f"\rrun {run} 讀不了（{type(e).__name__}：{e}，第 {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else e.__traceback__.tb_lineno} 行），先跳過          ")
+                if one is None or want == "auto" and up is not None and one[1] != up:      # 磁場往另一邊掃的：磁滯不一樣，不混在一起
+                    continue
+                up = one[1] if up is None else up
+                took.append(run)
+                data.append(one[0])
+            if {w for d in data for w in "+-" if d[w]} == {"+", "-"}:
                 break
-            looked += 1
-            print(f"\r讀 {T:g} K 的 run {run} …          ", end="", flush=True)
-            try:
-                one = scan_read(run)
-            except Exception as e:                                       # 一筆讀不了：跳過，其他照看
-                one = None
-                print(f"\rrun {run} 讀不了（{type(e).__name__}：{e}，第 {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else e.__traceback__.tb_lineno} 行），先跳過          ")
-            if one is None or want == "auto" and up is not None and one[1] != up:      # 磁場往另一邊掃的：磁滯不一樣，不混在一起
-                continue
-            up = one[1] if up is None else up
-            took.append(run)
-            data.append(one[0])
         if want == "auto":                                               # 掃到一半就停的：整段都量完的那幾筆已經有那些磁場，就不要
             whole = {w: [d[w] for d in data if len(d[w]) >= 0.9 * max(len(q[w]) for q in data)] for w in "+-"}
             use = [any(d[w] and (len(d[w]) >= 0.9 * max(len(q[w]) for q in data) or not set(d[w]) <= {b for q in whole[w] for b in q}) for w in "+-") for d in data]
@@ -701,7 +704,7 @@ def scan_low(runs):
     other = scan_cross(at, g, left, main, 2 * line_, near, usual)
     early = {w: first[w] < 0.88 * main[w] for w in "+-"}
     if max(early[w].mean() for w in "+-") < 0.25:
-        return dict(none=True, level=line_)
+        return dict(none=True, level=line_, B=at, P=main["+"], M=main["-"])
     return dict(none=False, B=at, p=first["+"], m=first["-"], p2=other["+"], m2=other["-"], P=main["+"], M=main["-"], level=line_, g=g, V=V, early=early)
 
 
@@ -721,7 +724,7 @@ def scan_first(T):
     """JDE 看電壓第一次離開 0 的地方：同一個溫度，磁場往上掃、往下掃各一組，放在同一張比。"""
     k, unit, u = (1e6, "uA", "μA") if I_MAX >= 1e-6 else (1e9, "nA", "nA")
     print(f"\n【JDE：{T:g} K，電壓第一次離開 0 的地方（最小的 I_c）】")
-    got = {}
+    got, jump = {}, {}
     for way, name in ((True, "往上掃"), (False, "往下掃")):
         sets = scan_sets("auto" if COMPARE in (None, "auto") else COMPARE, T, way)
         if T not in sets:
@@ -731,6 +734,10 @@ def scan_first(T):
         txt = "、".join(map(str, runs)) + (f"；{'、'.join(map(str, bad))} 溫度變了，不用" if bad else "")
         if q is None or q["none"]:
             print(f"{name}（run {txt}）：" + ("資料太少，看不出來" if q is None else f"大的那一跳之前電壓都是 0（到 {q['level'] * 1e6:.2g} μV 以內），沒有更早的小台階：看上面大的那一跳就好"))
+            big = scan_halves(q["B"], q["P"] - q["M"]) if q is not None and "P" in q else None
+            if big is not None:                                          # 沒有小台階：往上掃、往下掃比大的那一跳
+                jump[way] = big
+                print(f"　　大的那一跳 I+ + I- 平均：負磁場 {big[0][0] * k:+.3g} ± {big[1][0] * k:.2g}、正磁場 {big[0][1] * k:+.3g} ± {big[1][1] * k:.2g} {unit} → {big[2]}")
             continue
         half, twice = scan_halves(q["B"], q["p"] - q["m"]), scan_halves(q["B"], q["p2"] - q["m2"])
         flip = np.interp(-q["B"], q["B"], q["m"], left=np.nan, right=np.nan)
@@ -753,7 +760,12 @@ def scan_first(T):
         print("　→ " + ("兩個方向都過 0 換號、而且同一邊：不是掃場方向（磁通卡住）造成的，很像真的二極體效應（樣品兩邊邊緣不一樣也會這樣，要看對稱、對溫度才分得出來）" if both and x[0] * y[0] > 0 else "兩個方向換號的邊相反：跟著掃場方向走，像磁通卡住，不是二極體效應" if both
                         else "兩個方向都看不出正負差" if xs == ys == "看不出正負差" else f"往上掃：{xs}；往下掃：{ys}。兩個方向不一樣，還不能說是二極體效應"))
     elif len(got) == 1:
-        print(f"　→ 只有{'往上' if True in got else '往下'}掃的：還要反過來掃一次（B = ({B[1]:g}, {B[0]:g}, {abs(B[2]):g})），兩個方向一樣才算數")
+        print(f"　→ 只有{'往上' if True in got else '往下'}掃的：還要反過來掃一次（BACK = 1；或只補反掃：B = ({B[1]:g}, {B[0]:g}, {abs(B[2]):g})、PASSES = 1、BACK = 0），兩個方向一樣才算數")
+    if len(jump) == 2 and not got:
+        (x, _e, xs), (y, _f, ys) = jump[True], jump[False]
+        print("　→ " + ("兩個方向都過 0 換號、而且同一邊：不是掃場方向（磁通卡住）造成的" if xs == ys == "過 0 換號" and x[0] * y[0] > 0 and x[1] * y[1] > 0 else
+                       "兩個方向都過 0 換號，可是反過來：跟著掃場方向走，是磁通卡住造成的，不是二極體效應" if xs == ys == "過 0 換號" else
+                       f"往上掃：{xs}；往下掃：{ys}"))
     if not got:
         return
     fig, ax = plt.subplots(3, 1, figsize=(7.2, 10), sharex=True, layout="constrained", gridspec_kw={"height_ratios": [1.5, 1, 1]})
@@ -894,9 +906,19 @@ def scan_compare():
     scan_second(curves)
 
 
+def scan_back():
+    """BACK = "ask"：正著掃完，電流在 0，問你要不要反過來掃。"""
+    if BACK != "ask":
+        return True
+    try:
+        return input("正著掃完了。要反過來掃一趟嗎？要就打 y 再按 Enter，不要就直接按 Enter：").strip().lower() in ("y", "yes", "要", "1")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 def scan_start():
     """照最上面的設定量（DO = 0 只檢查，DO = 2 只畫每個溫度疊在一起）。"""
-    global DO, _, again_, at0_, at_, auto_, c_, done_, each_, fields_, fine_, first_, from_, go_, got_, here_, hours_, i_, j_, k_, keep_, known_, \
+    global DO, _, again_, back_, turn_, whole_run_, at0_, at_, auto_, c_, done_, each_, fields_, fine_, first_, from_, go_, got_, here_, hours_, i_, j_, k_, keep_, known_, \
         last_, least_, left_, lines_, lost_, m_, mean_, memo_, miss_, more_, most_, n_, need_, off_, ok_, one_, open_, out_, p_, r_, raw_, row_, \
         rows_, runs_, s_, same_, say_, scan_axis, scan_said, seen_, sets_, side_, size_, step_, stop_, sum_, t0_, t_, tab_, to_, trail_, try_, v_, w_, \
         warm_, ways_, whole_, why_, wide_, x_, y, zero_
@@ -917,6 +939,8 @@ def scan_start():
         raise ValueError('I_MAX 要大於 0（-I 程式自己會翻），REPEAT 至少 1，PASSES 要寫 "auto"、幾趟，或 (至少, 最多)')
     if POINTS < (80 if WAY == "full" else 40):
         raise ValueError(f"POINTS = {POINTS} 太少，軟體讀不出 I_c：最少 {80 if WAY == 'full' else 40}。想省時間，把 B 的一格改大（例如 0.25 → 0.5，時間少一半）")
+    if isinstance(BACK, str) and BACK != "ask" or not isinstance(BACK, str) and (BACK < 0 or BACK != int(BACK)):
+        raise ValueError('BACK 要寫 0（不反掃）、1、2（反過來掃幾趟）或 "ask"（量完先問你）')
     if len(B) != 3 or not B[2] or abs(B[1] - B[0]) < 2 * abs(B[2]):
         raise ValueError("B 要寫成 (從, 到, 一格)，單位是 mT，例如 (-15, 15, 0.25)")
     if max(abs(B[0]), abs(B[1])) < 0.1:
@@ -950,6 +974,8 @@ def scan_start():
         print(f"{CONTACTS}　T = {T_K:g} K{'　' + NOTE if NOTE else ''}\n資料庫：{here_}（接在 run {last_} 後面）")
         print(f"B{scan_axis} " + (f"先走到 {from_:g} mT，再 " if from_ is not None else "") + f"{fields_[0]:g} → {fields_[-1]:g} mT，{len(fields_)} 個磁場（現在 {1e3 * float(FIELD()):.2f} mT）；每個磁場 " + "、".join({"+": "0→+I", "-": "0→-I", "full": "-I→+I"}[w] for w in ways_) + f" 各 {REPEAT} 條，走 {least_ if least_ == most_ else f'{least_}～{most_}'} 趟，到 {scan_text(I_MAX)}，" + ("先掃一條 IV，I_c 附近量細" if auto_ else f"{scan_text(FINE[0])}～{scan_text(FINE[1])} 一格 {scan_text(step_)}，其他快速帶過" if FINE is not None else f"一格 {scan_text(step_)}"))
         print(f"一趟大約 {scan_long(3600 * hours_)}" + (f"，{least_} 趟 {scan_long(3600 * least_ * hours_)}" if least_ > 1 else "") + (f"，最多 {most_} 趟 {scan_long(3600 * most_ * hours_)}" if most_ > least_ else "") + ("以內（跳上去就停，通常少很多）" if FAST else "") + f"（一點 {each_:.2f} 秒）")
+        if BACK:
+            print(f"正著掃完" + ("先問你要不要" if BACK == "ask" else "再") + f"反過來掃（{fields_[-1]:g} → {fields_[0]:g} mT）" + (f" {int(BACK)} 趟，多 {scan_long(3600 * int(BACK) * hours_)}" if BACK != "ask" else f"，一趟 {scan_long(3600 * hours_)}") + "；不要的話 BACK = 0")
         if not known_:
             print(f"⚠ 這個接點第一次量：確定 {scan_text(I_MAX)} 樣品承受得了？")
         if same_:
@@ -972,7 +998,17 @@ def scan_start():
                     DO = 0
                 wide_.update({"no": False, "wait": 0.0})
 
-    if DO == 1:
+    for back_ in ([False, True] if BACK else [False]) if DO == 1 else []:       # 正著掃；要反掃的話再反過來掃一次（一樣的做法，各存各的）
+        if back_:
+            if not turn_:
+                break
+            fields_ = fields_[::-1]
+            from_ = None if from_ is None else round(fields_[0] + (1 if fields_[0] > fields_[-1] else -1), 5)
+            least_ = most_ = 1 if BACK == "ask" else int(BACK)
+            more_, lost_, trail_ = {"+": [], "-": []}, {"+": [], "-": []}, {"+": [], "-": []}
+            fine_, miss_ = dict.fromkeys("+-", None if auto_ else FINE), dict.fromkeys("+-", 0)
+            print(f"\n━━━ 反過來掃：{fields_[0]:g} → {fields_[-1]:g} mT，{most_} 趟 ━━━")
+        whole_run_ = turn_ = False
         scan_ramp(0.0)
         lines_, seen_, runs_, mean_, done_, again_, at0_ = {}, [], [], [], 0, 0, fields_[0]
         tab_, keep_ = {w: [] for w in ways_}, []
@@ -1092,8 +1128,9 @@ def scan_start():
                     for r_ in open_:
                         r_.__exit__(None, None, None)
                     open_ = []
+            whole_run_ = True
         except (KeyboardInterrupt, RuntimeError) as e_:
-            print(f"\n{'✗ ' + str(e_) if str(e_) else '手動停止'}\n量完 {done_} 趟，都有存" + (f"。要接著把這一趟量完：B = ({at_:g}, {B[1]:g}, {B[2]:g})、B_FROM = None、PASSES = 1" if at_ is not None else ""))
+            print(f"\n{'✗ ' + str(e_) if str(e_) else '手動停止'}\n量完 {done_} 趟，都有存" + (f"。要接著把這一趟量完：B = ({at_:g}, {fields_[-1]:g}, {abs(B[2]):g})、B_FROM = None、PASSES = 1、BACK = 0" if at_ is not None else ""))
         finally:
             scan_ramp(0.0)
             print(f"電流 {scan_text(float(SRC() or 0.0))}")
@@ -1105,7 +1142,8 @@ def scan_start():
             print(f"I_c 跑出細量的範圍、自動移過去重掃：{again_} 條")
         if lines_:
             scan_draw(lines_, runs_)
-            if COMPARE is not None and WAY == "+-":
+            turn_ = bool(BACK) and whole_run_ and not back_ and scan_back()      # 先看得到正著掃的圖再問
+            if COMPARE is not None and WAY == "+-" and not turn_:      # 要反掃的：兩個方向都量完再比
                 try:
                     scan_compare()
                 except Exception as e_:                                          # 量到的已經存好了，這張畫不出來不影響

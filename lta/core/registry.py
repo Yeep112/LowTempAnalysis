@@ -314,7 +314,8 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
         compute = gate_compute(compute, normal_zero, needs_T)
     from . import beside as BS
     if category == "2D":                                    # 分成好幾筆量的先接成一張（v2.219.0）
-        compute, prefetch, item_defaults = (f and BS.gate_fn(f, every=f is item_defaults) for f in (compute, prefetch, item_defaults))
+        own = any(getattr(q, "key", "") == "jde_avg" for q in params or ())      # 自己會平均的頁（JDE、描線、多筆 Ic(B)）：只先拿掉溫度飄掉的（core/meanof，v2.228.0）
+        compute, prefetch, item_defaults = (f and BS.gate_fn(f, every=f is item_defaults, own=own) for f in (compute, prefetch, item_defaults))
 
     def deco(func):
         shown = LM.gate(_fitting(func) if fits else func, trim, twins)
@@ -322,7 +323,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
             from .ivkind import gate
             shown = gate(shown, name, needs_sc, normal_zero, needs_T)
         if category == "2D":
-            shown = BS.gate(shown)
+            shown = BS.gate(shown, own)
         lst = ANALYSES[category]
         lst[:] = [a for a in lst if a.name != name]        # 重新載入時不重複
         lst.append(Analysis(category, name, shown, params or [], help, multi,

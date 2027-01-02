@@ -610,7 +610,15 @@ LIGHT = ("程式檔語法", "啟動檔 LowTempAnalysis.pyw", "bat 檔格式", "�
          LIGHT_GUI, LOOKS, STARTUP, "測試的暫存資料用完都刪掉", "沒有被忽略的錯誤（功能其實沒作用）")
 
 
-WINDOW = ("軟體視窗：開啟並畫圖", LOOKS, "軟體視窗：量測時一直換圖（量測建議、處理那一列、只畫一次）")      # 雲端分兩台同時跑（v2.191.0）：最久的這幾項一台，其他的全部在另一台
+WINDOW = ("軟體視窗：開啟並畫圖", LOOKS, "軟體視窗：量測時一直換圖（量測建議、處理那一列、只畫一次）",      # 雲端分兩台同時跑（v2.191.0）：最久的這幾項一台，其他的全部在另一台
+          # v2.228.0：另一台越來越久（Python 3.9 那台 26 分鐘被取消），把最久的這十二項搬過來，兩台差不多久。新加的很久的項目也放這裡
+          "比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", "座標軸：每個功能的名稱、單位和已知答案比（二次微分、lock-in、平移）",
+          "圖上的字換成英文：每個功能每一句都有（v2.191.0）", "電流零點：從正常態估、扣掉（已知答案；v2.206.0）", "描出隨磁場變的 Ic：正負疊在一起、兩種描法（已知答案）",
+          "論文圖：每個功能都能用、字不會被切掉（v2.194.0）", "只有一兩個磁場 Ic 突然變大、變小的讀得到；停在固定電流的第二個 Ic 和「接面和 bulk」一致；零星沒有先跳的空著（已知答案；v2.212.0）",
+          "描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）",
+          "對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）",
+          "描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", "兩種 Ic：先跳的小台階很小、斷斷續續的，不會靜靜換成主要那一跳；± 不會寫太大（已知答案；v2.211.0）",
+          "同一個溫度重掃的好幾趟合成一筆，每個 2D 功能都能用（已知答案；v2.228.0）")
 
 
 class Report:
@@ -11931,7 +11939,7 @@ def _run_scan(world, noise=6e-7, **top):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         mod.__dict__.update(sleep=lambda s: clock.__setitem__(0, clock[0] + s), monotonic=lambda: clock[0], scan_draw=lambda *a: None, B_FROM="auto", WAY="+-", POINTS=50, FINE="auto", PEAKS="auto",
-                            PASSES="auto", REPEAT=1, FAST=False, T_TOL=0.05, SRC=src, VOLT=[volt], FIELD=mag, WAIT=0.05, REST=0.3, B_WAIT=0.1)
+                            PASSES="auto", BACK=0, REPEAT=1, FAST=False, T_TOL=0.05, SRC=src, VOLT=[volt], FIELD=mag, WAIT=0.05, REST=0.3, B_WAIT=0.1)
         mod.__dict__.update(top, input=ask)
         if drawn is not None:                                               # 每個溫度疊在一起的那張：不經過 pyplot，圖和 CSV 存在暫存資料夾
             import matplotlib
@@ -12048,6 +12056,50 @@ def check_scan_temps_v2225():
     kept, said, log, last = _run_scan(None, DO=2, before=dict(before), drawn=drawn, **{**top, "COMPARE": [1, (2, 3)]})
     assert len(kept) == len(before) and not log and len(drawn) == 5 and "0.9 K（run 1、2、3）" in said, said
     return f"三個溫度疊在一起，最大、最小和已知的差不到 9 μA；第二個 peak 不動、被帶著走、自己動分得出來；空心 {len(opened[0].get_xdata())} 個磁場；不該混的都沒有混"
+
+
+def check_scan_back_v2228():
+    """掃場 notebook V19（使用者 2027-01-02 要能自己決定要不要反掃）：BACK = 0、1、"ask"；兩個方向在同一邊、跟著掃場方向換邊（磁通卡住）分得出來；中途停止就不反掃。"""
+    top = dict(CONTACTS="I+_1, V+_2, V-_3, I-_4", T_K=1.7, I_MAX=3e-4, B=(-6, 6, 0.25), NOTE="", COMPARE="auto", PASSES=1, LOW=True)
+    turn = {"b": None, "way": 1, "n": 0}
+
+    def world(stuck=False, stop=0):
+        def v(i, b, s):
+            turn["n"] += 1
+            if stop and turn["n"] == stop:
+                raise KeyboardInterrupt
+            if turn["b"] is not None and abs(b - turn["b"]) > 0.1:
+                turn["way"] = 1 if b > turn["b"] else -1
+            turn["b"] = b
+            c = 1.3e-4 * (1 + 0.1 * np.exp(-(((b * turn["way"] if stuck else b) + s) / 2) ** 2))
+            return 6e-4 + 7 * (i - c) if i > c else 0.0
+        turn.update(b=None, way=1, n=0)
+        return v
+
+    def sweeps(kept):
+        """每一筆是從哪裡掃到哪裡。"""
+        out = []
+        for (name, _r), rows in kept.items():
+            b = list(dict.fromkeys(round(1e3 * q[0], 3) for q in rows))
+            out.append((b[0], b[-1], len(b), name.rsplit("from ", 1)[1]))
+        return out
+    up, down = (-6.0, 6.0, 49, "-7mT"), (6.0, -6.0, 49, "7mT")
+    for back, answers, want in ((0, None, [up] * 2), (1, None, [up] * 2 + [down] * 2), (2, None, [up] * 2 + [down] * 4), ("ask", [""], [up] * 2), ("ask", ["y"], [up] * 2 + [down] * 2)):
+        kept, said, log, last = _run_scan(world(), DO=1, BACK=back, answers=answers, drawn=[], **top)
+        assert sweeps(kept) == want and last == 0 and max(map(abs, log)) <= 3e-4 * (1 + 1e-9), (back, answers, sweeps(kept), last)
+        assert said.count("【JDE：1.7 K") == 1 and "1.7 K（run 1、2）：ΔI" in said, "每個溫度疊在一起的只畫一次，用和 B 同一個方向掃的"
+    for stuck, word in ((False, "而且同一邊"), (True, "跟著掃場方向走，是磁通卡住造成的")):
+        _k, said, _l, _last = _run_scan(world(stuck), DO=1, BACK=1, drawn=[], **top)
+        assert word in said and ("而且同一邊" in said) != stuck, said[-700:]
+    kept, said, _l, last = _run_scan(world(stop=3000), DO=1, BACK=1, drawn=[], **top)
+    assert all(q[3] == "-7mT" for q in sweeps(kept)) and "手動停止" in said and "反過來掃：" not in said and last == 0, "停了就不要再反掃"
+    for bad in ("yes", -1, 1.5):
+        try:
+            _run_scan(world(), DO=0, BACK=bad, **top)
+            raise AssertionError(f"BACK = {bad!r} 沒有擋")
+        except ValueError:
+            pass
+    return "0、1、2 趟、先問都對；同一邊、跟著掃場方向換邊分得出來；停了不反掃、電流回 0"
 
 
 def check_scan_first_v2226():
@@ -13441,6 +13493,100 @@ def check_beside_v2219():
     t = time.perf_counter() - t
     assert t < 0.05, t
     return f"{same} 次和整張的結果卡一模一樣（中斷、重疊、往下掃、三段、後半先量、從 0 往兩邊）；狀態差一成不接、說差多少；刪的點記在原本那一筆"
+
+
+def _passes_v2228(n, T=1.7, f=1.0, base=0, drift=None, jit=0.012, nB=61, uneven=False, shape=None, up=True, slope=False):
+    """同一個溫度、+I 和 −I 輪流掃 n 趟的 2D：真的 Ic 已知，正負鏡像（中間差 30 μA）；每個磁場跳的電流自己抖一點。→ [(it, 真的 Ic)…]。"""
+    from .core import evenout as EO, measurement as M
+    run, out = _round_runs(), []
+    for k in range(n):
+        for j, s in enumerate((1, -1)):
+            rng, r = np.random.default_rng(97 * k + 7 * j + base), base + 1 + 2 * k + j
+            B = np.linspace(-9, 9, nB)[::1 if up else -1]
+            true = f * 1.2e-4 * (1 + .35 * np.exp(-((B + s * .9) / (shape or {}).get(k, 2.6)) ** 2))
+            c = true * (1 + (drift or {}).get(k, 0.0)) * (1 + rng.normal(0, jit, nB))
+            volt = lambda i, c_: np.where(i > c_, 9e-4 + 9 * (i - c_), 0) + rng.normal(0, 4e-7, np.shape(i))      # noqa: E731
+            e = None
+            if uneven:                                                       # 掃場 notebook 那樣：前面跳著量、Ic 附近細量、之後跳著量
+                row = [np.unique(np.r_[np.linspace(0, .8 * c_, 9), np.linspace(.82 * c_, 1.15 * c_, int(rng.integers(40, 46))), np.linspace(1.2 * c_, 3e-4, 15)]) for c_ in c]
+                S, F, Z, e = EO.even(np.concatenate([np.full(len(i), 1e-3 * b) for i, b in zip(row, B)]), s * np.concatenate(row), s * np.concatenate([volt(i, c_) for i, c_ in zip(row, c)]))
+            else:
+                I = np.linspace(0, 3e-4, 151)
+                S, F = np.meshgrid(1e-3 * B, s * I, indexing="ij")
+                Z = s * volt(np.broadcast_to(I, (nB, 151)), c[:, None])
+            it = _Run(r, T, m=M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas_voltage_K2", "V", Z), "current_bias", even=e))
+            it.info = run(r, 62 * (k + base), 60, "+-"[j], rows=nB, T=T, B=(-9, 9), up=up, step=18 / (nB - 1), n=F.shape[1], I=3e-4)
+            out.append((it, true))
+    return out
+
+
+def check_mean_v2228():
+    """v2.228.0（使用者 2027-01-02「相同溫度平均起來 變成一個完整的I⁺、I⁻ 然後 數個溫度比較JDE 等等不同的分析」）：已知答案——合起來的 Ic 和真值一樣、
+    跳動變小、跳還是一格就跳上去；溫度飄掉的那一趟正、負一起拿掉；分不出誰對的不合；沒有開就和以前一模一樣；每一個 2D 功能都吃得到。"""
+    from .analysis2d import ic_trace as IT
+    from .core import beside as BS, evenout as EO, meanof as MO, sides as SD
+    from .core.registry import load_analyses
+    assert not SD.FIX["mean"]
+    only = lambda q: [it for it, _t in q]      # noqa: E731
+
+    def read(it):
+        q = IT.item_parts(EO.grained(it).map2d(), {}, 1e-6, it.run_id)[0]
+        return np.where(np.isfinite(q["v"]), q["v"], q["d"])
+    three = _passes_v2228(3)
+    its = only(three)
+    assert MO.together(its) == (its, []) and MO.buttons(its, its)[0][0] == "同溫度的合成一筆" and not MO.buttons(its[:2], its[:2]), "沒有按就不動；一正一負沒有東西可以合"
+    try:
+        SD.set_fix("mean", [MO.ON], "yes")
+        said_ = []
+        for uneven in (False, True):
+            got = _passes_v2228(4, uneven=uneven, jit=0.025)
+            use, said = MO.together(only(got))
+            assert [str(u.run_id) for u in use] == ["1+3+5+7", "2+4+6+8"] and [u.label for u in use][0] == "1.7 K (1+3+5+7)", ([u.label for u in use], said)
+            assert said == ["1.7 K 合成一筆：I⁺ run 1+3+5+7（4 趟）、I⁻ run 2+4+6+8（4 趟）"], said
+            for u, k in zip(use, (0, 1)):
+                e, one = 1e6 * (read(u) - got[k][1]), 1e6 * (read(got[k][0]) - got[k][1])
+                assert np.isfinite(e).mean() > 0.97 and abs(np.nanmedian(e)) < 2.5 and np.nanstd(e) < 0.72 * np.nanstd(one), (uneven, k, np.nanmedian(e), np.nanstd(e), np.nanstd(one))
+                m, raw = u.map2d(), got[k][0].map2d()
+                sharp = [np.nanmedian(np.nanmax(np.abs(np.diff(np.asarray(w.z.values, float), axis=1)), axis=1)) for w in (m, raw)]
+                assert sharp[0] > 0.7 * sharp[1], ("跳不能被平均成斜坡", uneven, sharp)
+                quiet = [np.nanstd(np.asarray(w.z.values, float)[(np.abs(w.fast.values) < 6e-5) & (np.abs(w.fast.values) > 1e-6)]) for w in (m, raw)]
+                assert quiet[0] < 0.75 * quiet[1], ("雜訊要變小", quiet)
+            said_.append(round(float(np.nanstd(1e6 * (read(use[0]) - got[0][1]))), 2))
+        # 溫度飄掉的：正、負一起拿掉（只掉一邊會變成假的正負差）；哪幾筆、為什麼都寫
+        use, said = MO.together(only(_passes_v2228(5, drift={3: -0.032, 4: -0.06})))
+        who = [set(u.run_id.ids) for u in use]
+        assert who == [{1, 3, 5}, {2, 4, 6}] and sum("沒有合進去" in t for t in said) == 4, (who, said)
+        for T_, b_ in ((1.7, 0), (2.1, 20), (2.5, 40)):                       # 三趟裡飄了 4 %：用中位數比會卡在電流的格子上、看成 2 %，混進去
+            for uneven in (False, True):
+                use, said = MO.together(only(_passes_v2228(3, T=T_, f=0.7, base=b_, drift={2: -0.04}, jit=0.02, uneven=uneven)))
+                assert [str(u.run_id) for u in use] == [f"{b_ + 1}+{b_ + 3}", f"{b_ + 2}+{b_ + 4}"], (T_, uneven, said)
+        pair = only(_passes_v2228(2, drift={1: 0.045}))
+        use, said = MO.together(pair)
+        assert use == pair and "只有兩趟，分不出" in " ".join(said), said
+        use, said = MO.together(only(_passes_v2228(4, shape={2: 1.2})))
+        assert [set(u.run_id.ids) for u in use] == [{1, 3, 7}, {2, 4, 8}] and "形狀不一樣" in " ".join(said), said
+        # 三個溫度各三趟 → 六筆；往上掃、往下掃不混；每一個 2D 功能都畫得出來、寫得出合了哪幾筆
+        many = only(_passes_v2228(3)) + only(_passes_v2228(3, T=2.1, f=0.8, base=20)) + only(_passes_v2228(3, T=2.5, f=0.6, base=40))
+        assert [str(u.run_id) for u in MO.together(many)[0]] == ["1+3+5", "2+4+6", "21+23+25", "22+24+26", "41+43+45", "42+44+46"]
+        both = only(_passes_v2228(2)) + only(_passes_v2228(2, base=20, up=False))
+        assert len(MO.together(both)[0]) == 4, [str(u.run_id) for u in MO.together(both)[0]]
+        assert [it.run_id for it in BS.first(many)] == [1, 3, 5], "一次只看一筆的功能：第一筆那個條件的每一趟"
+        bad, n = [], 0
+        for a in load_analyses()["2D"]:
+            try:
+                res = _run_page(a.name, many, size=(12, 10))
+            except ValueError as e:
+                bad.append((a.name, str(e)[:120]))
+                continue
+            n += 1
+            if "合成一筆" not in res.text:
+                bad.append((a.name, res.text[:120]))
+            if [t for t, _f in (res.actions or [])].count("不要合，一趟一趟看") != 1:
+                bad.append((a.name, "沒有按鈕可以換回去"))
+        assert not bad, bad
+    finally:
+        SD.FIX["mean"].clear()
+    return f"四趟合一筆：跳動 {said_[0]}、{said_[1]} μA（單趟的七成以下），偏差 2.5 μA 以內；飄掉的正負一起拿掉；{n} 個 2D 功能都吃得到"
 
 
 def check_uneven_v2218():
@@ -23281,6 +23427,23 @@ def run_gui_sets(rep, timeout=60):
             app.select_run_ids([*ids[:2], *runs, *ids[-2:]])
             pump(lambda: getattr(app.fig, "_lta_rowed", False) and "3.3 K" in str(app.result.text), "三個溫度：一列一個", extra=30)
             assert lit() == ["rows"] and list(app._pair_ways) == ["rows", "over"] and len([a for a in app.fig.axes if "　" in a.get_title(loc="left") or "\n" in a.get_title(loc="left")]) == 3
+            # 同溫度的好幾趟合成一筆：按一下每個 2D 功能都用合好的；Ctrl+Z 回來（v2.228.0）
+            page = lambda head: GU.goto_feature(app, next(a.name for a in app.analyses["2D"] if a.name.startswith(head)))      # noqa: E731
+            page("正負對折 2D")
+            rail.pick(three)
+            pump(lambda: app.result is not None, "正負對折", extra=20)
+            hit = [f for t, f in app.result.actions if t == "同溫度的合成一筆"]
+            assert len(hit) == 1, [t for t, _f in app.result.actions]
+            hit[0](app)
+            pump(lambda: app.result is not None and "合成一筆" in str(app.result.text), "合成一筆", extra=30)
+            page("描出 Ic 邊界")                                         # 一次只看一筆的功能：那個條件的每一趟合起來看
+            pump(lambda: app.result is not None and "+" in app.fig.axes[0].get_title(), "邊界也用合好的", extra=30)
+            page("正負對折 2D")
+            app.undo()
+            pump(lambda: app.result is not None and "合成一筆" not in str(app.result.text), "復原", extra=30)
+            GU.goto_feature(app, D.NAME)
+            app.select_run_ids([*ids[:2], *runs, *ids[-2:]])
+            pump(lambda: getattr(app.fig, "_lta_rowed", False), "三個溫度", extra=30)
             _rows_on_top(app, root, pump)
             app.select_run_ids([*ids[:2], *runs[:4], *ids[-2:]])              # 中間那個溫度只選了幾趟：亮的還是「一列一個」（v2.227.0；以前亮「疊在一起」）
             pump(lambda: getattr(app.fig, "_lta_rowed", False) and f"{runs[4]}" not in str(app.fig.axes[2].get_title(loc="left")), "只選幾趟", extra=30)
@@ -30764,6 +30927,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("JDE：電壓第一次離開 0 的地方，往上掃、往下掃一起比（已知答案；v2.226.0）", check_leave_v2226)
     rep.check("先跳一小步的樣品：正、負兩邊用同一種 Ic（v2.226.0）", check_small_kept_v2226)
     rep.check("JDE：每個磁場、每個溫度用同一種 Ic（已知答案；v2.227.0）", check_one_kind_v2227)
+    rep.check("掃場 2D 的 notebook：自己反過來掃（V19；已知答案；v2.228.0）", check_scan_back_v2228)
+    rep.check("同一個溫度重掃的好幾趟合成一筆，每個 2D 功能都能用（已知答案；v2.228.0）", check_mean_v2228)
     rep.check("同一次量測每一趟的細節（v2.226.0）", check_passes_v2226)
     rep.check("同一次量測的兩趟溫度在飄：照樣平均、± 怎麼算（已知答案；v2.225.0）", check_drift_v2225)
     rep.check("最大的 η 是一小步和主要的跳相減：標不可信（v2.225.0）", check_two_kinds_v2225)

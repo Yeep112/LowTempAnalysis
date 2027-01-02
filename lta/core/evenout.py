@@ -181,6 +181,8 @@ def grain(m):
     if not e or "plain" in e or np.shape(e["at"]) != np.shape(m.z.values):
         return m
     Z, at = np.asarray(m.z.values, float), np.asarray(e["at"], bool)
+    if "noisy" in e:                                                         # 好幾趟合起來的（core/meanof）：每一趟先加好再平均
+        return replace(m, z=replace(m.z, values=np.array(e["noisy"])), even={**{k: v for k, v in e.items() if k != "noisy"}, "plain": Z})
     s = noise(Z, at)
     if not s > 0:
         return m

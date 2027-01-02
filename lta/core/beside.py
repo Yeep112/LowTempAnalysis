@@ -400,7 +400,7 @@ class Joined:
 def _label(text, old, ids):
     """圖例的名稱裡的編號換成「28&29」；沒有寫編號的照舊。"""
     import re
-    return re.sub(rf"(?<!\d){int(old)}(?!\d)", str(ids), str(text), count=1)
+    return re.sub(rf"(?<![\d.]){int(old)}(?!\d|\.\d)", str(ids), str(text), count=1)
 
 
 def _look(items):
@@ -446,36 +446,53 @@ def together(items):
 
 def first(items):
     """一次只看一筆的功能：第一筆，和接在它後面（前面）的那幾筆。"""
-    if len(items) < 2 or not _maybe([it.info for it in items]):
+    if len(items) < 2:
         return items[:1]
-    got = together(items)[0][0]
-    return [it for it in items if any(it is q for q in members(got))]
+    from . import meanof as MO
+    if not _maybe([it.info for it in items]):
+        return MO.first(items)
+    got = MO.first(together(items)[0])
+    return [it for it in items if any(it is q for w in got for q in members(w))]
 
 
-def gate(func):
-    """每一個 2D 功能最外面那一層：接起來的當成一筆給它，接了哪幾筆寫在結果最前面。"""
+def gate(func, own=False):
+    """每一個 2D 功能最外面那一層：接起來的、同溫度合起來的（core/meanof，v2.228.0）當成一筆給它，哪幾筆寫在結果最前面。own：這一頁自己會平均。"""
     @functools.wraps(func)
     def run(fig, items, p):
-        use, said = together(items)
+        from . import meanof as MO
+        joined, said = together(items)
+        use, more = MO.together(joined, own)
+        said = more + said
+        if own and MO.on():
+            p = dict(p, jde_avg=True)
         try:
             res = func(fig, use, p)
         except ValueError as e:                                              # 沒有接起來才畫不出來的：說為什麼沒有接
             if not said:
                 raise
             raise ValueError("\n".join([str(e), *said])) from e
+        from .registry import Result
         if said:
             from .limits import tell
             tell(res, said)
-        _buttons(res, use, items)
+        _buttons(res, joined, items)
+        if isinstance(res, Result):
+            if own:
+                res.actions = list(res.actions or []) + ([("不要合，一趟一趟看", MO.switch(False))] if MO.on() else [])
+            else:
+                res.actions = list(res.actions or []) + MO.buttons(use, joined)
         return res
     return run
 
 
-def gate_fn(fn, every=False):
+def gate_fn(fn, every=False, own=False):
     """背景計算、每一筆的預設值也要用接起來的那一份。every：結果是 {run: 值} 的，接在一起的每一筆都要有。"""
     @functools.wraps(fn)
     def run(items, *a, **k):
-        use = together(items)[0]
+        from . import meanof as MO
+        use = MO.together(together(items)[0], own)[0]
+        if own and MO.on() and a and isinstance(a[0], dict):
+            a = (dict(a[0], jde_avg=True), *a[1:])
         out = fn(use, *a, **k)
         if every and isinstance(out, dict):
             for it in use:

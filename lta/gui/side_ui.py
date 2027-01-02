@@ -34,7 +34,8 @@ def change(app, what, run_ids, value):
     app._push_history([("__side__", "", "", old, new)])
     app._save_per_run()
     who = f"run {run_ids[0]}" if len(run_ids) == 1 else f"這 {len(run_ids)} 筆"
-    app.status(f"{who}：" + ("回到自動判斷" if value is None else "照你設定的") + "，會記住（Ctrl+Z 復原）", "ok")
+    said = ("同溫度的好幾趟：一趟一趟看" if value is None else "同溫度的好幾趟合成一筆：每個 2D 功能都用合好的那一筆，溫度飄掉的不放進去") if what == "mean" else f"{who}：" + ("回到自動判斷" if value is None else "照你設定的")
+    app.status(said + "，會記住（Ctrl+Z 復原）", "ok")
     if app.tree.selection():
         app._schedule_plot(30)
     return True
@@ -81,7 +82,7 @@ NAMES = {"pos": "只畫 I > 0", "neg": "只畫 I < 0", "both": "兩邊都畫", "
 
 
 def fixed_runs():
-    return sorted(set().union(*SD.FIX.values()))
+    return sorted(set().union(*(d for k, d in SD.FIX.items() if k != "mean")))      # mean 是整個資料庫的開關，不是哪一筆
 
 
 def describe(run_id):
