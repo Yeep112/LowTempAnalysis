@@ -2180,7 +2180,7 @@ def check_square_gui():
         sp.frame.master.select(sp.frame)
         sp.ent["folder"].delete(0, "end")
         sp.ent["folder"].insert(0, d)
-        asked, long = [], ["2.6 K：run 11（+I）、run 12（−I）"] + ["磁場中心 −0.40 mT：正、負疊得最好的地方 = 磁鐵、樣品的殘留磁場，正、負磁場要對它取，不是對 0"] * 5
+        asked, long = [], ["3.4 K：run 11（+I）、run 12（−I）"] + ["磁場中心 −0.40 mT：正、負疊得最好的地方 = 磁鐵、樣品的殘留磁場，正、負磁場要對它取，不是對 0"] * 5
         con.on_judge = lambda T, label, done: (asked.append((T, label)), done({"lines": long, "at": {}, "code": "T_K   = 2.6\nPLUS  = 0.5\nMINUS = -1.3\nI_b   = 401e-6   # 380 ~ 420 uA\n"} if T != 9.0 else {"lines": ["✗ 沒有正、負成對的掃場 2D"], "at": None, "code": ""}))
         for scale in (1.5, 1.0):
             root.tk.call("tk", "scaling", scale * 96 / 72)

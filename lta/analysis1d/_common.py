@@ -729,7 +729,7 @@ _LOC = {1: (1, 1), 2: (0, 1), 3: (0, 0), 4: (1, 0), 5: (1, .5), 6: (0, .5), 7: (
 
 
 def _legend_covers(ax, lg, w, h, code=None, renderer=None):
-    """圖例蓋住幾成的資料點；w、h = 圖例佔座標軸的比例。loc="best" 只保證「蓋得最少」，要看它實際放在哪裡（renderer）。
+    """圖例蓋住幾成的資料點、或線（一格就跳上去的那一段沒有資料點，線照樣被蓋住；v2.225.0）；w、h = 圖例佔座標軸的比例。loc="best" 只保證「蓋得最少」，要看它實際放在哪裡（renderer）。
     蓋到標記（★、◆ 這種只有一兩點的）算 1（一定要移）。code = 換成放在這個角落來算。"""
     at = _LOC.get(getattr(lg, "_loc", getattr(lg, "_loc_real", 0)) if code is None else code)
     if at is not None:
@@ -740,16 +740,16 @@ def _legend_covers(ax, lg, w, h, code=None, renderer=None):
     else:
         return 0.0
     tot = hit = 0
-    mark = False
+    mark, path, under = False, 0.0, 0.0                                      # 線一共多長、被蓋住多長（座標軸的寬、高各算 1）
     for ln in ax.lines:
         if not ln.get_visible() or ln.get_transform() is not ax.transData:
             continue
         q = (ax.transData - ax.transAxes).transform(np.column_stack([np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)]))
         q = q[np.isfinite(q).all(axis=1)]
         few = len(q) <= 2
-        if not few and len(q) < 100 and str(ln.get_linestyle()) not in ("None", "", " "):       # 點很少的線：兩點之間的線段也會被蓋住
-            t = np.linspace(0, len(q) - 1, 200)
-            q = np.column_stack([np.interp(t, np.arange(len(q)), q[:, k]) for k in (0, 1)])
+        if not few and str(ln.get_linestyle()) not in ("None", "", " "):
+            long, part = _under(q, x0, y0, w, h)
+            path, under = path + long, under + part
         q = q[(q >= 0).all(axis=1) & (q <= 1).all(axis=1)]
         n = int(((q[:, 0] >= x0) & (q[:, 0] <= x0 + w) & (q[:, 1] >= y0) & (q[:, 1] <= y0 + h)).sum())
         mark = mark or bool(few and n and str(ln.get_marker()) not in ("None", "", " "))
@@ -766,7 +766,21 @@ def _legend_covers(ax, lg, w, h, code=None, renderer=None):
         mark = mark or bool(n and len(q) <= 2)
         tot += len(q)
         hit += n
-    return 1.0 if mark else (hit / tot if tot else 0.0)
+    return 1.0 if mark else max(hit / tot if tot else 0.0, under / min(path, 4.0) if path > 0 else 0.0)      # 抖得很密的線很長：被穿過一次也要看得出來
+
+
+def _under(q, x0, y0, w, h):
+    """一條線（座標軸的比例）→ (在圖裡面多長, 被那一塊蓋住多長)。沿著線走，不是只看量到的點。"""
+    d = np.hypot(*np.diff(q, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(d)])
+    if not s[-1] > 0:
+        return 0.0, 0.0
+    n = int(np.clip(s[-1] / 0.01, 50, 6000))
+    at = np.linspace(0, s[-1], n)
+    x, y = (np.interp(at, s, q[:, k]) for k in (0, 1))
+    on = (x >= 0) & (x <= 1) & (y >= 0) & (y <= 1)
+    got = on & (x >= x0) & (x <= x0 + w) & (y >= y0) & (y <= y0 + h)
+    return float(on.sum()) * s[-1] / n, float(got.sum()) * s[-1] / n
 
 
 def _free_corner(ax, lg, w, h):
@@ -875,9 +889,12 @@ def _legend_down(ax, lg, share):
         hs = list(getattr(lg, "legend_handles", None) or getattr(lg, "legendHandles", None) or [])      # 自己組的圖例（例如去程、回程的說明）
     if len(hs) != len(old) or not old:
         return 0
+    head = str(lg.get_title().get_text() or "") if lg.get_title().get_visible() else ""
     new = legend_under(ax, share, float(old[0].get_fontsize()), hs, [t.get_text() for t in old])
     if new is None:
         return 0
+    if head:                                                                 # 「dV/dI @ B⊥ (mT)」：少了這句，下面的數字看不出是什麼（v2.225.0）
+        new.set_title(head, prop=dict(size=float(lg.get_title().get_fontsize())))
     for a, b in zip(old, new.get_texts()):
         b.set_alpha(a.get_alpha())
         b.set_color(a.get_color())

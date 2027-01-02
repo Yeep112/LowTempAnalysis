@@ -5235,7 +5235,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 if box.winfo_manager() == "pack":
                     box.pack_forget()
                 box.configure(highlightthickness=1, highlightbackground=T.BORDER)
-                box.place(in_=host, relx=1.0, x=-T.px(4), y=T.px(4), anchor="ne", width=T.px(self.SIDE_W))
+                self._seat_rows(box, host)
                 box.lift()
             else:
                 if box.winfo_manager() == "place":
@@ -5244,6 +5244,31 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     box.pack(fill="x", after=self._icon_row)
         except (tk.TclError, AttributeError):
             pass
+
+    def _seat_rows(self, box, host):
+        """設定的小視窗放哪裡才不會擋到圖（v2.225.0，使用者 2027-01-01 的影片：選「圖的大小」時，小視窗蓋住標題和右邊那張圖）：
+        圖比那一塊小（固定大小）→ 放在右邊或下面空的地方；圖填滿 → 蓋在下面的文字結果上；都放不下才照以前放在圖的右上角。回傳放在哪裡。"""
+        w, h = T.px(self.SIDE_W), 0
+        box.place_configure(in_=host, relx=1.0, rely=0.0, x=-T.px(4), y=T.px(4), anchor="ne", width=w)
+        try:
+            self.root.update_idletasks()
+            h, pad = box.winfo_reqheight(), T.px(4)
+            W, H = host.winfo_width(), host.winfo_height()
+            fw, fh = self.canvas.get_tk_widget().winfo_width(), self.canvas.get_tk_widget().winfo_height()
+            if W - fw >= w + 2 * pad or W < 50:
+                return "right"
+            if H - fh >= h + 2 * pad:
+                box.place_configure(rely=1.0, y=-pad, anchor="se")
+                return "below"
+            t = getattr(self, "text_box", None) or getattr(self, "text", None)
+            if t is not None and t.winfo_ismapped() and t.winfo_height() >= 0.8 * h:
+                top = t.winfo_rooty() + t.winfo_height() - host.winfo_rooty() - h        # 貼著文字結果的下緣，不要蓋到更下面的按鈕
+                if top >= H - 0.1 * h:
+                    box.place_configure(rely=0.0, y=top, anchor="ne")
+                    return "text"
+        except (tk.TclError, AttributeError):
+            pass
+        return "over"
 
     ROW_SHORT = {"style": "樣式", "size": "多張圖", "general": "範圍"}      # 很擠時的短名字（完整的在滑鼠提示）
 
@@ -6408,6 +6433,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._plot_need = self._panel_need()
                 self._layout_plot()
                 self.root.after(220, self._after_resize_redraw)
+                self._apply_rows_side()                       # 圖變大、變小：小視窗換到不擋圖的地方（v2.225.0）
                 self._refresh_export_choice()
                 ex = ST.export_cfg(self.gui_settings)
                 if not self._fixed_size():                    # 圖跟著視窗變形，複製出去的不跟著（v2.224.0）

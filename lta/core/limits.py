@@ -543,24 +543,30 @@ def _from_trace(m, p, run):
     return _kept(("trace", run, _print(np.asarray(m.fast.values, float), np.asarray(m.z.values, float), S), tuple(sorted((k, str(v)) for k, v in mine.items()))), make)      # 同一頁要看好幾次（每一張圖的箭頭、文字）
 
 
-def past(it, p, side, S):
+def _open(q, filled):
+    """沒掃到的磁場，扣掉已經用另一筆補上的那一段 filled = (從, 到)（v2.225.0）。"""
+    on = np.asarray(q["on"], bool)
+    return on if not filled else on & ~((np.asarray(q["S"], float) >= filled[0]) & (np.asarray(q["S"], float) <= filled[1]))
+
+
+def past(it, p, side, S, filled=None):
     """S（慢軸的值，SI、沒有平移過）裡面哪幾個磁場、這一邊的電流沒掃到 Ic → bool 陣列；畫線時不能接過去（gapless，v2.216.0）。看不出來 → 全部 False。"""
     S = np.asarray(S, float)
     out, step = np.zeros(len(S), bool), np.diff(np.unique(S[np.isfinite(S)]))
     for q in missed(it, p) if len(step) else ():
-        at = np.asarray(q["S"], float)[np.asarray(q["on"], bool)]
+        at = np.asarray(q["S"], float)[_open(q, filled)]
         if q["side"] == side and len(at):
             with np.errstate(invalid="ignore"):
                 out |= np.nanmin(np.abs(S[:, None] - at[None, :]), axis=1) <= 0.3 * float(np.median(step))
     return out
 
 
-def arrows(ax, it, p, sx, sy, color, signed=False, origin=0.0, label=True):
+def arrows(ax, it, p, sx, sy, color, signed=False, origin=0.0, label=True, filled=None):
     """沒掃到 Ic 的磁場：在掃到的最大電流畫往上的小箭頭（真正的 Ic 在上面）；開始掃的電流就比 Ic 大的：在起點畫往下的（真正的在下面，v2.208.0）。
     color：{1: 正電流的顏色, -1: 負電流的}；signed：負電流畫在 0 的下面。→ 畫到多高（畫面上的單位；沒有 = 0）。"""
     top, named = 0.0, set()
     for q in missed(it, p):
-        on, low = q["on"], bool(q.get("low"))
+        on, low = _open(q, filled), bool(q.get("low"))
         if color.get(q["side"]) is None or not on.any():
             continue
         s = q["side"] if signed else 1
@@ -576,21 +582,21 @@ LOW = re.compile(r"差最多|η|I⁺ ?\+ ?I⁻")                                
 PEAK = re.compile(r"最大|差最多|η|ΔI|I⁺ ?\+ ?I⁻")                               # 1D 有幾個溫度沒掃到：只有「最大的」會不對，其他每一筆自己的（R_N…）照舊
 
 
-def reach_words(items, p):
-    """哪幾筆、哪一段磁場電流沒掃到 Ic → 一行（沒有 → []）。"""
+def reach_words(items, p, filled=None):
+    """哪幾筆、哪一段磁場電流沒掃到 Ic → 一行（沒有 → []）。filled：{(run, 哪一邊): (從, 到)}，那一段已經用補掃的換掉了（v2.225.0）。"""
     from ..analysis2d._common import fmt_current
     said, step, gate = [], False, False
     for it in items:
         for q in missed(it, p):
-            if q.get("low"):
+            on, field = _open(q, (filled or {}).get((int(it.run_id), q["side"]))), q["unit"] == "T"
+            if q.get("low") or not on.any():
                 continue
-            on, field = q["on"], q["unit"] == "T"
             gate |= not field
             step |= bool(q["small"].any())
             said.append(f"run {it.run_id}（{'I⁺' if q['side'] > 0 else 'I⁻'}，掃到 {fmt_current(q['top'])}）{spans(q['S'], on) if field else spans(q['S'], on, 1.0, q['unit'])}")
     if not said:
         return []
-    who = dict.fromkeys(str(it.run_id) for it in items if any(not q.get("low") for q in missed(it, p)))
+    who = dict.fromkeys(w.split("run ")[1].split("（")[0] for w in said)
     return [brief(f"⚠ 電流沒掃到 Ic 的{'閘極電壓' if gate else '磁場'}：" + "；".join(said[:6]) + (f" …共 {len(said)} 筆" if len(said) > 6 else "") + "。那裡真正的 Ic 比掃到的電流大，沒有給點"
             + ("（有些磁場看得到一點點電壓，主要那一跳還沒到）" if step else "") + "，所以最大的 Ic、I⁺ 和 I⁻ 差多少都不準：電流掃大一點再量",
                   f"run {'、'.join(list(who)[:6])}{' …' if len(who) > 6 else ''} 有些{'閘極電壓' if gate else '磁場'}電流沒掃到 Ic")]

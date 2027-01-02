@@ -110,7 +110,7 @@ def own_jump(W, up, noise, g, k=6.0):
     d1 = np.abs(np.diff(up, axis=1))
     calm, then = (np.median(np.lib.stride_tricks.sliding_window_view(np.pad(d1, ((0, 0), pad), mode="edge"), 8, axis=1)[:, :m], axis=2) for pad in ((8, 1), (0, 11)))      # 前面 8 格、後面 8 格，一格變多少
     then = np.pad(then[:, 3:], ((0, 0), (0, 3)), mode="edge")[:, :m]          # 跳完之後的那一段才算
-    hit = (two > 0.5 * after) & (two > np.maximum(15 * noise, 6 * calm)) & (two > 4 * then) & (j >= 4)      # 後面也一樣陡的是斜率變了，不是跳
+    hit = (two > 0.5 * after) & (after > 2.2 * np.maximum(up, 0)) & (two > np.maximum(15 * noise, 6 * calm)) & (two > 4 * then) & (j >= 4)      # 後面也一樣陡的是斜率變了，不是跳
     at = np.where(hit.any(axis=1), np.argmax(hit, axis=1), -1)
     near = np.minimum(at + 1, m - 1)                                         # 跳的那一格可能在兩格的後半：移到跳之前的最後一點
     at = np.where((at >= 0) & (up[r, near] - up[r, np.maximum(at, 0)] < 0.3 * two[r, np.maximum(at, 0)]), near, at)
@@ -127,7 +127,7 @@ def own_jump(W, up, noise, g, k=6.0):
     cut[i] = stop & (last[i] < m - 1)                                        # 後面還有格子可是沒有量：自己停下來的
     above = np.zeros(n, bool)
     above[i] = bigger | stop
-    if above.mean() < 0.6 or np.median(np.abs(np.diff(x))) > max(4 * step, 0.08 * float(np.median(x))):
+    if np.median(np.abs(np.diff(x))) > max(4 * step, 0.08 * float(np.median(x))):
         return None
     on = live(up, noise, k)
     start = np.where(on.any(axis=1), np.argmax(on, axis=1), m)
@@ -135,22 +135,36 @@ def own_jump(W, up, noise, g, k=6.0):
     at_, pre = np.maximum(at, 0), np.array([float(np.median(up[q, max(at[q] - 2, 0):max(at[q], 0) + 1])) for q in r])
     jump = np.array([float(np.median(up[q, min(at[q] + 2, m - 1):at[q] + 5])) if has[q] else np.nan for q in r])
     slope = np.array([np.polyfit(g[max(at[q] - 6, 0):at[q] + 1], up[q, max(at[q] - 6, 0):at[q] + 1], 1)[0] if early[q] else np.nan for q in r])
-    with np.errstate(all="ignore"):
-        enough = 0.35 if np.percentile(x, 5) < 0.7 * np.median(x) else 0.15      # 有的磁場小很多：少數幾個「先有電壓」的多半是 Ic 比較小、已經跳上去的
-        slow = early.sum() >= max(4, enough * n) and above[early].mean() >= 0.8 and np.nanmedian((pre / jump)[early]) <= 0.4 and np.nanmedian((pre / np.maximum(slope * g[at_], 1e-15))[early]) <= 0.45
-    if early.sum() >= max(4, 0.15 * n) and not slow or not slow and cut.mean() < 0.7:      # 跳之前已經有電阻、又不像慢慢長出來的：接面可能早就跳了，照平常的找法
-        return None
-    rows = has.copy()
+    rows, bump = has.copy(), np.zeros(n, bool)
     for q in np.flatnonzero(early):                                          # 中間真的有一格跳上去的小台階：真的先跳一步，這個磁場照平常的
         d = np.abs(np.diff(W[q, :at[q] + 1]))
         if not np.isfinite(d).all() or len(d) < 13:
             continue
         side = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(d, 7, mode="edge"), 5), axis=1)      # 前面 5 格、後面 5 格（隔一格）平常一格變多少
         calm_ = np.maximum(side[:len(d)], side[9:9 + len(d)])
-        rows[q] = not (d - calm_ > np.maximum(10 * noise, 3 * calm_))[1:-2].any()      # 斜率變了（後面也一樣陡）不是跳
+        step_ = 1 + np.flatnonzero((d - calm_ > np.maximum(10 * noise, 3 * calm_))[1:-2])      # 斜率變了（後面也一樣陡）不是跳
+        bump[q] = len(step_) > 0
+        rows[q] = not any(np.median(up[q, x + 2:x + 5]) > 2.8 * np.median(up[q, max(x - 2, 0):x + 1]) + 12 * noise for x in step_)      # 慢慢長到一半多了一小格、沒有比原本的大多少：還是看真的那一跳（v2.225.0；和掃場 notebook 同一個標準）
+    sure = early & ~bump if (early & ~bump).sum() >= max(4, 0.25 * n) else early      # 中間多一小格的磁場，形狀看不準：看其他的
+    with np.errstate(all="ignore"):
+        enough = 0.35 if np.percentile(x, 5) < 0.7 * np.median(x) else 0.15      # 有的磁場小很多：少數幾個「先有電壓」的多半是 Ic 比較小、已經跳上去的
+        wide = [min(max(at[q] - 6, 0), int(np.searchsorted(g, 0.75 * g[at_[q]]))) for q in r]      # 長得很慢的：看長一點，不然斜率都是雜訊
+        long_ = np.array([np.polyfit(g[wide[q]:at[q] + 1], up[q, wide[q]:at[q] + 1], 1)[0] if early[q] else np.nan for q in r])
+        bent = np.fmin(pre / np.maximum(slope * g[at_], 1e-15), pre / np.maximum(long_ * 0.875 * g[at_], 1e-15)) if above.mean() < 0.6 else pre / np.maximum(slope * g[at_], 1e-15)      # 1 = 照 V = R·I 直直上去的（接面早就跳了）；越小 = 越彎（V 大約是 I 的 1／bent 次方）
+        low = np.array([float(np.median(up[q, max(start[q] - 1, 0):start[q] + 2])) if early[q] else np.nan for q in r])
+        half = np.array([float(np.median(up[q, max((start[q] + at[q]) // 2 - 1, 0):(start[q] + at[q]) // 2 + 2])) if early[q] else np.nan for q in r])
+        hollow = np.nanmedian(((half - low) / np.maximum(pre - low, 1e-15))[sure]) <= 0.45 if early.any() else False      # 電流走到一半，電壓長不到一半：越來越快（慢慢長）；接面照 RSJ 跳上去的是先快後慢（一半以上）
+        slow = early.sum() >= max(4, enough * n) and np.nanmedian((pre / jump)[sure]) <= 0.4 and np.nanmedian(bent[sure]) <= (0.6 if hollow else 0.45)
+        slow = slow and (above[early].mean() >= 0.8 or early.sum() >= 0.5 * n and hollow and np.nanpercentile(bent[sure], 80) <= 0.65 and np.nanpercentile((pre / jump)[sure], 80) <= 0.4)      # 上面沒有更大的一跳（電流沒掃那麼遠）：每個磁場都彎得很清楚才算（v2.225.0）
+    moves = np.mean(np.abs(x - np.median(x)) > max(0.05 * float(np.median(x)), 2.5 * step)) >= 0.08      # 有一段磁場會動：接面自己的；整條都不動的可能是引線，照舊空著
+    only = not slow and moves and cut.mean() < 0.7 and has.sum() >= 0.9 * n and early.sum() < 0.1 * n      # 每個磁場都是從零電壓一下子跳上去：那就是 Ic，不隨磁場變也是（v2.225.0；以前當成引線、空著）。平常的找法空著的才用
+    if above.mean() < 0.6 and not slow and not only:
+        return None
+    if early.sum() >= max(4, 0.15 * n) and not slow or not slow and not only and cut.mean() < 0.7:      # 跳之前已經有電阻、又不像慢慢長出來的：接面可能早就跳了，照平常的找法
+        return None
     if rows.sum() < 0.6 * n:
         return None
-    return dict(rows=rows, at=np.where(rows, g[at_], np.nan), start=np.where(rows & early, g[np.minimum(start, m - 1)], np.nan), pre=np.where(rows & early, pre, np.nan), kind="creep" if slow else "cut")
+    return dict(rows=rows, at=np.where(rows, g[at_], np.nan), start=np.where(rows & early, g[np.minimum(start, m - 1)], np.nan), pre=np.where(rows & early, pre, np.nan), kind="creep" if slow else "only" if only else "cut")
 
 
 def own_top(score, up, noise, g, ga, lo, hi, high=2.0, share=0.35):

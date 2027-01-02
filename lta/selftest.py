@@ -11789,6 +11789,446 @@ def _warm_map(side, seed, kind="creep", n=160, stop=None, T=3.3, run=70, nB=61, 
     return it, true
 
 
+def _run_scan(world, noise=6e-7, **top):
+    """把掃場 notebook 的程式（measure/notebook/scan2d.py）接上假的 qcodes、電流源、電壓表真的跑一次；時間不真的等。world(|I|, B mT, ±1) → 電壓大小；top = 最上面的設定。
+    → (存到的 {(名稱, 第幾筆): [(B, I, V)…]}, 印出來的字, 走過的電流, 最後的電流)。"""
+    import contextlib
+    import importlib.util
+    import io
+    import types
+    from .measure import scan2d_nb as NB
+    rng, st, log, kept, clock = np.random.default_rng(3), dict(B=0.0, I=0.0), [], {}, [0.0]
+
+    class P:
+        def __init__(self, get, put, full_name=""):
+            self.get, self.put, self.full_name = get, put, full_name
+
+        def __call__(self, *a):
+            clock[0] += 0.02
+            return self.put(*a) if a else self.get()
+
+    def load_by_id(run):
+        """存過的那一筆（畫「每個溫度疊在一起」用）。"""
+        rows = np.array(next(v for (_n, r), v in kept.items() if r == run))
+        names_ = ("magnet_y_field", "appl_current", "meas_voltage_K2")
+        got = {names_[2]: dict(zip(names_, rows.T))}
+        return types.SimpleNamespace(get_parameters=lambda: [types.SimpleNamespace(name=n) for n in names_], get_parameter_data=lambda _v: got)
+
+    def amp(i):
+        st["I"] = i
+        log.append(i)
+    src, mag = P(lambda: st["I"], amp), P(lambda: st["B"], lambda b: st.update(B=b), "magnet_y_field")
+    for (name_, run_), rows_ in (top.pop("before", None) or {}).items():     # 以前量過的別的溫度
+        kept[name_, run_] = rows_
+    volt = P(lambda: float(np.sign(st["I"]) * world(abs(st["I"]), 1e3 * st["B"], 1 if st["I"] >= 0 else -1) + rng.normal(0, noise)), None, "meas_voltage_K2")
+
+    class Saver:
+        def __init__(self, exp):
+            self.exp, self.run_id = exp, len(kept) + 1
+            kept[exp, self.run_id] = []
+            with contextlib.closing(sqlite3.connect(path)) as c:
+                c.execute("insert into experiments values (?, ?)", (self.run_id, exp))
+                c.execute("insert into runs values (?, ?)", (self.run_id, self.run_id))
+                c.commit()
+
+        def add_result(self, *row):
+            kept[self.exp, self.run_id].append((row[0][1], row[1][1], row[2][1]))
+
+    class Meas:
+        def __init__(self, exp):
+            self.exp = exp
+
+        def register_parameter(self, *a, **k):
+            pass
+
+        def run(self):
+            return contextlib.nullcontext(Saver(self.exp))
+    path = os.path.join(TMP.mkdtemp("lta_scan_"), "a.db")
+    con = sqlite3.connect(path)
+    con.executescript("create table runs(run_id integer, exp_id integer); create table experiments(exp_id integer, sample_name text);")
+    con.executemany("insert into experiments values (?, ?)", [(r, n) for n, r in kept])
+    con.executemany("insert into runs values (?, ?)", [(r, r) for _n, r in kept])
+    con.commit()
+    con.close()
+    fake = {"qcodes": types.ModuleType("qcodes"), "qcodes.dataset": types.ModuleType("qcodes.dataset")}
+    fake["qcodes"].config = {"core": {"db_location": path}}
+    fake["qcodes.dataset"].__dict__.update(Measurement=Meas, load_by_id=load_by_id, connect=sqlite3.connect, load_or_create_experiment=lambda _a, name: name)
+    was, drawn, here = {k: sys.modules.get(k) for k in fake}, top.pop("drawn", None), os.getcwd()
+    answers = list(top.pop("answers", None) or [])
+
+    def ask(question):
+        """掃的範圍不夠、停下來問的時候打的字；沒有準備 = 直接按 Enter（照舊量）。等的時候電流一定要是 0。"""
+        assert st["I"] == 0, f"等使用者打字的時候電流要是 0：{st['I']}"
+        clock[0] += 900.0
+        said.write(question)
+        return answers.pop(0) if answers else ""
+    said = io.StringIO()
+
+    def subplots(*a, figsize=None, layout=None, **k):
+        from matplotlib.figure import Figure
+        drawn.append(Figure(figsize=figsize, layout=layout))
+        return drawn[-1], drawn[-1].subplots(*a, **k)
+    try:
+        sys.modules.update(fake)
+        spec = importlib.util.spec_from_file_location("lta_scan2d_nb", NB.SOURCE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.__dict__.update(sleep=lambda s: clock.__setitem__(0, clock[0] + s), monotonic=lambda: clock[0], scan_draw=lambda *a: None, B_FROM="auto", WAY="+-", POINTS=50, FINE="auto", PEAKS="auto",
+                            PASSES="auto", REPEAT=1, FAST=False, T_TOL=0.05, SRC=src, VOLT=[volt], FIELD=mag, WAIT=0.05, REST=0.3, B_WAIT=0.1)
+        mod.__dict__.update(top, input=ask)
+        if drawn is not None:                                               # 每個溫度疊在一起的那張：不經過 pyplot，圖和 CSV 存在暫存資料夾
+            import matplotlib
+            mod.plt = types.SimpleNamespace(subplots=subplots, show=lambda: None, close=lambda f: None, cm=types.SimpleNamespace(plasma=matplotlib.colormaps["plasma"] if hasattr(matplotlib, "colormaps") else matplotlib.cm.plasma))
+            os.chdir(os.path.dirname(path))
+        with contextlib.redirect_stdout(said):
+            mod.scan_start()
+    finally:
+        os.chdir(here)
+        for k, m in was.items():
+            sys.modules.pop(k, None) if m is None else sys.modules.__setitem__(k, m)
+        TMP.remove(os.path.dirname(path))
+    return kept, said.getvalue(), log, st["I"]
+
+
+def check_scan2d_nb_v2225():
+    """掃場 2D 的 notebook：存出來的那一格接假儀器真的跑完——I_c、每一個 peak 找得到、附近量得細、存的名稱軟體認得、電流不超過上限、最後回到 0；沒有填上限、填錯的不動儀器。"""
+    import ast
+    from .measure import scan2d_nb as NB
+    pins = "I+_1, V+_2, V-_3, I-_4"
+    ic = lambda b, s: 2.1e-4 * (1 + 0.08 * np.cos((b - 0.2 * s) / 1.9))      # noqa: E731
+    ups = (3.4e-4, 4.3e-4)
+
+    def world(i, b, s):
+        return sum(h + r * (i - a) for a, h, r in ((ic(b, s), 5e-4, 6.0), (ups[0], 1.2e-3, 10.0), (ups[1], 4e-3, 30.0)) if i > a)
+    nb = json.loads(NB.build(contacts=pins, T=1.7, top=5e-4, field=(-2, 2, 0.5)))
+    code = "".join(nb["cells"][0]["source"]) + "\n"
+    assert len(nb["cells"]) == 1 and code.startswith(f"# ━━━━━ 掃場 2D　{NB.version()}") and "DO = 0" in code.split("# ──")[0] and "〔" not in code and code.endswith("scan_start()\n"), code[:200]
+    tree = ast.parse(code)
+    mine = {n.id for t in tree.body if isinstance(t, ast.Assign) for n in ast.walk(t) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    stub = open(NB.SOURCE, encoding="utf-8").read().split("# 〔存 notebook")[1].split("# 〔到這裡〕")[0]
+    need = {n.id for n in ast.walk(ast.parse(stub[stub.index("\n"):])) if isinstance(n, ast.Name)}
+    assert need <= mine, f"最上面少了設定：{need - mine}"
+    top = dict(CONTACTS=pins, T_K=1.7, I_MAX=5e-4, B=(-2, 2, 0.5), NOTE="")
+    kept, said, log, last = _run_scan(world, DO=0, **top)
+    assert not kept and not [i for i in log if i] and "一趟大約" in said, "DO = 0 不動儀器"
+    kept, said, log, last = _run_scan(world, DO=1, **top)
+    assert len(kept) >= 4 and len(kept) % 2 == 0 and last == 0 and max(map(abs, log)) <= 5e-4 * (1 + 1e-9), (len(kept), last, max(map(abs, log)))
+    assert "上面還有 " in said and "一起選、平均：run 1、2、3、4" in said, said[-600:]
+    for (name, _run), rows in kept.items():
+        side = 1 if "I_0_I+" in name else -1
+        assert f"T_1.7K, By, I_0_I{'+' if side > 0 else '-'}, from -3mT" in name and pins in name, name
+        B, i, _v = np.array(rows).T
+        assert len(np.unique(B)) == 9 and (side * i >= 0).all()
+        for b in np.unique(B):
+            a = np.sort(np.abs(i[B == b]))
+            for at, near in ((ic(1e3 * b, side), 5e-6), (ups[0], 9e-6), (ups[1], 9e-6)):      # 每一個 peak 那裡一格多大（I_MAX 的 1 %～2 %）
+                k = int(np.searchsorted(a, at))
+                assert a[k] - a[k - 1] < near, (name, b, at, a[k] - a[k - 1])
+    assert "I_MAX = None" in NB.cell(contacts=pins, T=1.7) and "T_K = None" in NB.cell(contacts=pins, top=5e-4), "沒有填的不能幫他填"
+    for bad, why in ((dict(I_MAX=None), "I_MAX 要自己填"), (dict(T_K=None), "T_K 還沒填")):
+        try:
+            _run_scan(world, DO=1, **{**top, **bad})
+            raise AssertionError("沒有填就不能跑")
+        except ValueError as e:
+            assert why in str(e), e
+    for bad in (dict(field=(0, 0.1, 1)), dict(field=(-9000, 9000, 1)), dict(top=-1.0), dict(called="a, b")):
+        try:
+            NB.settings(**bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad} 應該擋下來")
+    return f"{len(kept)} 筆都存對；三個 peak 附近都量細；沒填上限、溫度的不動儀器"
+
+
+def check_scan_temps_v2225():
+    """掃場 notebook 量完，把每個溫度的 I⁺ + I⁻ 疊在一起（使用者 2027-01-01「我還需要這種數據」）：同一組接點、每個溫度最新的那一組；兩邊不是同一種跳的畫空心、不算進最大值；
+    往回掃的、掃到一半的、只有一邊的、別組接點的、一路掃過 0 的都不混進去；DO = 2 不動儀器。"""
+    pins, rng = "I+_1, V+_2, V-_3, I-_4", np.random.default_rng(22253)
+    B, g = np.linspace(-6, 6, 41), np.linspace(0, 5e-4, 126)
+    size = {0.9: (3.2e-4, 0.2), 1.6: (2.6e-4, 0.1)}
+    ic = lambda T, b, s: size[T][0] * (1 - s * size[T][1] * np.tanh(b / 1.5))      # noqa: E731
+
+    def old(T, s, field=B, small=False, both=False):
+        out = []
+        for b in field:
+            i = np.r_[-g[::-1], g[1:]] if both else s * g
+            x = ic(T, b, s)
+            v = np.where(np.abs(i) > x, 6e-4 + 7 * (np.abs(i) - x), np.where(small & (2 < s * b < 5) & (np.abs(i) > 0.5 * x), 2.5e-5, 0))
+            out += list(zip(np.full(len(i), b * 1e-3), i, np.sign(i) * v + 3e-6 + rng.normal(0, 6e-7, len(i))))
+        return out
+    name = lambda T, s, who=pins: f"IV_{who}, T_{T}, By, I_0_I{'+' if s > 0 else '-'}"      # noqa: E731
+    before = [(name("900mK", 1), old(0.9, 1)), (name("900mK", 1), old(0.9, 1, B[::-1])), (name("900mK", -1), old(0.9, -1)), (name("1.6K", 1), old(1.6, 1, small=True)),
+              (name("1.6k", -1), old(1.6, -1, small=True)), (name("1.6K", 1), old(1.6, 1, B[:18])), (name("2K", 1), old(1.6, 1)), (name("0.5K", 1, "I+_5, V+_6, V-_7, I-_8"), old(0.9, 1)),
+              (f"IV_{pins}, T_0.6K, By", old(0.9, 1, both=True))]
+    before = {(n, k + 1): rows for k, (n, rows) in enumerate(before)}
+    drawn, top = [], dict(CONTACTS=pins, T_K=2.4, I_MAX=5e-4, B=(-4, 4, 0.5), NOTE="", COMPARE="auto", PASSES=1)
+    kept, said, log, last = _run_scan(lambda i, b, s: 6e-4 + 7 * (i - 2e-4) if i > 2e-4 else 0.0, DO=1, before=dict(before), drawn=drawn, **top)
+    lines = [ln for ln in said.replace("\r", "\n").splitlines() if re.match(r"[\d.]+ K（run ", ln)]
+    assert last == 0 and len(kept) == 11 and len(drawn) == 5 and [ln.split("）")[0] for ln in lines] == ["0.9 K（run 1、3", "1.6 K（run 4、5", "2.4 K（run 10、11"], said[-900:]
+    tell = lambda ln: [float(x) for x in re.findall(r"([+-]\d[\d.]*)（| ([+-][\d.]+) uA", ln)[0:1] for x in x if x] + [float(re.search(r"到 ([+-][\d.]+) uA", ln).group(1))]      # noqa: E731
+    for ln, T in zip(lines, (0.9, 1.6)):
+        hi, lo = tell(ln)
+        assert abs(hi - 2e6 * size[T][0] * size[T][1]) < 9 and abs(lo + 2e6 * size[T][0] * size[T][1]) < 9, (ln, 2e6 * size[T][0] * size[T][1])
+    assert "不是同一種跳" in lines[1] and "不是同一種跳" not in lines[0] + lines[2] and "2 K：只有一邊電流的" in said, said[-900:]
+    assert [a.get_ylabel().split("$")[1][:9] for a in drawn[-1].axes] == ["I_c", r"\Delta I ", "I^+ + I^-", r"\eta = (I"] and [len(f.axes) for f in drawn] == [1, 1, 1, 1, 4], [a.get_ylabel() for a in drawn[-1].axes]
+    ax = drawn[2].axes[0]                                                    # 單獨一張的 I⁺ + I⁻
+    assert ax.get_ylabel().startswith("$I^+ + I^-$") and [t.get_text() for t in ax.get_legend().get_texts()][:3] == ["0.9 K (1/3)", "1.6 K (4/5)", "2.4 K (10/11)"]
+    opened = [ln for ln in ax.lines if str(ln.get_markerfacecolor()) == "white" and len(ln.get_xdata()) > 0]
+    assert len(opened) == 1 and all(2 < abs(x) < 5 for x in opened[0].get_xdata()) and len(opened[0].get_xdata()) > 12, "空心只在一邊先跳一小步的磁場"
+    assert said.count("上面沒有看到第二個 peak") == 3, "沒有第二個 peak 的不能說有"
+    # 上面那個 peak（使用者 2027-01-02 問上面那個 peak 是自己對磁場有反應，還是跟著第一個動）：不動的、被第一個帶著走的、自己有反應的
+    top_ = {0.9: lambda b, s: 4.4e-4, 1.6: lambda b, s: 2.0e-4 + 0.8 * ic(1.6, b, s), 2.4: lambda b, s: 4.3e-4 * (1 + 0.05 * np.cos(1.3 * b))}
+    size[2.4], g2, two = (2.3e-4, 0.0), np.linspace(0, 6e-4, 151), {}
+    for k, T in enumerate(top_):
+        for j, s in enumerate((1, -1)):
+            two[name(f"{T}K", s), 2 * k + j + 1] = [(1e-3 * b, s * i, s * (float(np.where(i > ic(T, b, s), 6e-4 + 7 * (i - ic(T, b, s)), 0) + np.where(i > top_[T](b, s), 5e-3 + 40 * (i - top_[T](b, s)), 0)) + rng.normal(0, 6e-7))) for b in B for i in g2]
+    drawn = []
+    _k, said, _l, _last = _run_scan(None, DO=2, before=two, drawn=drawn, **top)
+    lines = [ln for ln in said.splitlines() if "K 第二個 peak：" in ln]
+    assert len(lines) == 3 and "幾乎不隨磁場變" in lines[0] and "和第一個一起動" in lines[1] and "和第一個沒有一起動" in lines[2], lines
+    assert abs(float(re.search(r"兩邊相加從 \+([\d.]+)", lines[1]).group(1)) - 2e6 * 0.8 * size[1.6][0] * size[1.6][1]) < 8 and len(drawn[-1].axes) == 3, lines
+    drawn = []
+    kept, said, log, last = _run_scan(None, DO=2, before=dict(before), drawn=drawn, **{**top, "COMPARE": [1, (2, 3)]})
+    assert len(kept) == len(before) and not log and len(drawn) == 5 and "0.9 K（run 1、2、3）" in said, said
+    return f"三個溫度疊在一起，最大、最小和已知的差不到 9 μA；第二個 peak 不動、被帶著走、自己動分得出來；空心 {len(opened[0].get_xdata())} 個磁場；不該混的都沒有混"
+
+
+def check_scan_range_v2225():
+    """掃場 notebook：掃的電流不夠大（使用者 2027-01-01「可以先暫停量測提醒我要拉大量測範圍 如果預先知道(例如通過溫度判定的話) 可以先行提醒我」）。
+    量到一半：電流回到 0 才問、打新的就從那個磁場接著量；寫了 I_LIMIT 就自己加大、一次都不會超過；正常態的不問。量之前：照以前別的溫度推，不夠先問、不動儀器。"""
+    pins = "I+_1, V+_2, V-_3, I-_4"
+    dome = lambda b, s: 2.4e-4 + 1.6e-4 * np.exp(-((b - 0.2 * s) / 2.0) ** 2)      # noqa: E731
+
+    def jump(i, x):
+        return 6e-4 + 7 * (i - x) if i > x else 0.0
+    world = lambda i, b, s: jump(i, dome(b, s))      # noqa: E731
+    top = dict(CONTACTS=pins, T_K=1.7, I_MAX=3e-4, B=(-5, 5, 0.5), NOTE="", PASSES=1, DO=1)
+    biggest = lambda kept, s: {round(1e3 * b, 2): max(abs(i) for b_, i, _v in rows if b_ == b) for (n, _r), rows in kept.items() if f"I_0_I{s}" in n for b in {q[0] for q in rows}}      # noqa: E731
+    kept, said, log, last = _run_scan(world, answers=["三百", "0.5", "500 uA"], **top)
+    far = biggest(kept, "+")
+    assert last == 0 and said.count("⏸") == 1 and said.count("不行：要比") == 2 and abs(max(map(abs, log)) - 5e-4) < 1e-9 and far[-5.0] < 3.01e-4 and far[0.0] > 4.99e-4 and len(far) == 21, (said[-900:], far)
+    kept, said, log, last = _run_scan(world, I_LIMIT=3.5e-4, **top)
+    assert last == 0 and "⏸" not in said and "已經到 I_LIMIT" in said and max(map(abs, log)) <= 3.5e-4 * (1 + 1e-9) and len(biggest(kept, "-")) == 21, said[-900:]
+    kept, said, log, last = _run_scan(world, answers=[""], **top)
+    assert said.count("⏸") == 1 and max(map(abs, log)) <= 3e-4 * (1 + 1e-9) and len(biggest(kept, "+")) == 21, "按 Enter：照舊量、不再問"
+    kept, said, log, last = _run_scan(world, answers=["q"], **top)
+    assert last == 0 and "你選了停止" in said and "接著把這一趟量完" in said and len(biggest(kept, "+")) < 15, said[-500:]
+    for name, other in (("正常態", lambda i, b, s: 7.0 * i), ("已經跳過了、上面還有一跳", lambda i, b, s: 7.0 * i + 6e-4 + (jump(i, 2.8e-4) if i > 2.8e-4 else 0.0) if i > 0 else 0.0)):
+        _k, said, _l, last = _run_scan(other, answers=["q"], **top)
+        assert "⏸" not in said and last == 0, (name, said[-600:])
+    rng, g, B = np.random.default_rng(5), np.linspace(0, 6e-4, 151), np.linspace(-5, 5, 21)
+    old = {}
+    for k, (T, size) in enumerate(((1.0, 4.6e-4), (2.4, 2.6e-4))):
+        for j, s in enumerate((1, -1)):
+            old[f"IV_{pins}, T_{T}K, By, I_0_I{'+' if s > 0 else '-'}", 2 * k + j + 1] = [(1e-3 * b, s * i, s * jump(i, size) + rng.normal(0, 6e-7)) for b in B for i in g]
+    for DO, back in ((0, ()), (1, ("q",))):
+        kept, said, log, last = _run_scan(world, before=dict(old), answers=list(back), **{**top, "DO": DO})
+        want = 1e6 * (4.6e-4 + (2.6e-4 - 4.6e-4) * 0.5)
+        line = next(ln for ln in said.splitlines() if "中間推的" in ln)
+        assert abs(float(re.search(r"大概最大 ([\d.]+) uA", line).group(1)) - want) < 8 and "不夠，建議至少 400 uA" in line and line.startswith("⚠"), line
+        assert len(kept) == 4 and not [i for i in log if i] and ("⏸ 還沒開始量" in said) == (DO == 1), "不夠就先問，還沒有動儀器"
+    kept, said, log, last = _run_scan(world, before=dict(old), **{**top, "DO": 0, "I_MAX": 5e-4})
+    assert "✓ 1.7 K 的 I_c 大概最大" in said and "⚠ 1.7 K" not in said, said[-500:]
+    return "停下來問、自己加大、照舊、停止都對；不會超過 I_LIMIT；正常態不問；照以前的溫度先提醒"
+
+
+def check_least_v2225():
+    """電流沒掃到 Ic 的磁場（使用者 2027-01-01「為何中間沒有數據點了」）：ΔI、I⁺ + I⁻ 那裡畫空心三角形，寫的是真的下限（上限）；線、最大值不算它；都掃到的圖一個都不多畫。"""
+    from dataclasses import replace
+    from .analysis2d import _least as LE, diode as D
+    rng = np.random.default_rng(2225)
+    B, top = np.linspace(-9, 9, 73), 6e-4
+    size = lambda b, s: 1e-6 * (430 + 230 * np.exp(-((b + 1.5 * s) / 2.6) ** 2))      # noqa: E731  （正的在 −1.5、負的在 +1.5 附近超過 600）
+
+    def pair(lift):
+        its = []
+        for k, s in enumerate((1, -1)):
+            g = np.linspace(0, top, 121)
+            V = np.array([np.where(g > lift * size(b, s), 6e-4 + 7 * (g - lift * size(b, s)), 0) for b in B]) + rng.normal(0, 6e-7, (len(B), len(g)))
+            it = _warm_map(s, 71 + k, "clean", 60, None, T=1.3, nB=5)[0]
+            S, F = np.repeat(1e-3 * B[:, None], len(g), 1), np.repeat(s * g[None], len(B), 0)
+            it.m = replace(it.m, slow=replace(it.m.slow, values=S), fast=replace(it.m.fast, values=F), z=replace(it.m.z, values=s * V), even=None)
+            its.append(it)
+        return its
+    r = _run_page(D.NAME, pair(1.0))
+    wide, odd = [next(a for a in r.fig_.axes if a.get_ylabel().startswith(n)) for n in ("ΔI", "I⁺ + I⁻")]
+    tri = lambda ax: [(ln.get_marker(), np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)) for ln in ax.lines if "沒掃到" in str(ln.get_label())]      # noqa: E731
+    lost = {s: np.array([b for b in B if 1e-6 * 600 < size(b, s)]) for s in (1, -1)}
+    got = {m: (x, y) for m, x, y in tri(wide)}
+    assert list(got) == ["^"] and len(got["^"][0]) >= 0.85 * len(set(lost[1]) | set(lost[-1])), (list(got), len(got.get("^", ((),))[0]))
+    for x, y in zip(*got["^"]):
+        true = 1e6 * (size(x, 1) + size(x, -1))
+        assert y <= true + 8 and y >= 1e6 * (min(size(x, 1), top) + min(size(x, -1), top)) - 12, (x, y, true)
+    both = {m: (x, y) for m, x, y in tri(odd)}
+    assert set(both) == {"^", "v"}
+    for m, (x, y) in both.items():
+        true = 1e6 * (size(x, 1) - size(x, -1))
+        assert ((y <= true + 8) if m == "^" else (y >= true - 8)).all() and (np.sign(x) == (-1 if m == "^" else 1)).all(), (m, x, y, true)
+    line = next(ln for ln in wide.lines if str(ln.get_label()).startswith("ΔI ="))
+    v = np.asarray(line.get_ydata(), float)
+    assert np.nanmax(v) < 1e6 * 2 * top and any("不可信" in str(c[0]) or c[0] in r.doubt for c in r.cards), "線只畫算得出來的；最大值標不可信"
+    full = _run_page(D.NAME, pair(0.85))
+    assert not [ln for a in full.fig_.axes for ln in a.lines if "沒掃到" in str(ln.get_label())], "都掃到的不能多畫"
+    assert LE.bounds(None, None, {}, D.BY[0])[1] == []
+    return f"ΔI {len(got['^'][0])} 個磁場有下限、I⁺ + I⁻ {sum(len(x) for x, _y in both.values())} 個，都在真正的那一邊；都掃到的不多畫"
+
+
+def check_drift_v2225():
+    """同一次量測的兩趟，溫度還在飄、整條差好幾 %（使用者 2027-01-01「軟體要能分析這種平均後的數據」）：照樣平均、差多少寫出來；Ic、ΔI 的 ± 變大，I⁺ + I⁻ 的不會
+    （每個磁場 +I、−I 輪流量，一起飄的抵消）。沒有正負差的不能說有；不是同一次量測的照舊不平均。加畫：量到的 2D（正負拼成一張）、I⁺ 和 |I⁻| 疊在一起。"""
+    from dataclasses import replace
+    from matplotlib.collections import QuadMesh
+    from .analysis2d import diode as D
+    run = _round_runs()
+    kw = dict(T=3.3, B=(-9, 9), step=0.3, n=160, I=8e-4)
+
+    def item(k, at, side, f, split, seed):
+        s = 1 if side == "+" else -1
+        it, true = _warm_map(s, seed + k, "clean", 160, None, run=k, jit=0.008, split=split)
+        it.m = replace(it.m, fast=replace(it.m.fast, values=it.m.fast.values * f))
+        it.info = run(k, at, 60, side, rows=61, **kw)
+        return it, true * f
+
+    def page(split, seed, f=1.09, later=62, **p):
+        its, true = zip(*[item(1 + 2 * k + j, later * k, "+-"[j], f if k else 1.0, split, seed) for k in range(2) for j in (0, 1)])
+        r = _run_page(D.NAME, list(its), size=(9, 12), **p)
+        return r, 1e6 * (true[0] + true[2] - true[1] - true[3]) / 2
+    got = []
+    for seed in (400, 500, 600):
+        r, want = page(0.02, seed)
+        assert "run 1+3 平均" in r.text and re.search(r"run 3 整條比 run 1 大 (?:[7-9]|1[01])[\d.]* %", r.text) and "照樣平均" in r.text and "沒有和" not in r.text, r.text[:700]
+        head, rows = r.export["dI_vs_B"]
+        d, we, de = (np.array([float(x[k]) if x[k] != "" else np.nan for x in rows]) for k in (5, 10, 12))
+        assert head[5].startswith("I+ + I-") and head[10].startswith("dI +-") and head[12].startswith("I+ + I- +-"), head
+        off = d - want
+        assert np.nanpercentile(np.abs(off), 90) < 9 and np.nanmedian(de) < 0.5 * np.nanmedian(we) and np.nanmedian(we) > 10, (np.nanpercentile(np.abs(off), 90), np.nanmedian(de), np.nanmedian(we))
+        got.append((float(np.nanmean(np.abs(off) < 2 * de)), float(np.nanmedian(de)), float(np.nanmedian(we))))
+    assert np.mean([g[0] for g in got]) > 0.85, f"± 要蓋得住真的差多少：{got}"
+    none = [page(0.0, seed)[0] for seed in (700, 800, 900)]
+    assert all("看不出" in r.text or "分不出" in r.text for r in none), [r.text[:900] for r in none]
+    # 起伏的位置每一趟錯開（磁通）：平均會抹掉，要說；疊得起來的、沒有起伏的不說
+    from .analysis2d import _average as AV
+    B, g, rng = np.linspace(-9, 9, 73), np.linspace(0, 8e-4, 201), np.random.default_rng(22255)
+    wave = lambda at, big: dict(B=B, g=g, v=1e-6 * (400 + big * np.cos(2 * np.pi * (B - at) / 5.0) + 15 * np.exp(-(B / 4) ** 2)) + rng.normal(0, 4e-6, 73))      # noqa: E731
+    assert AV.washed([wave(0, 25), wave(2.5, 25)], "v") and AV.washed([wave(0, 25), wave(0.1, 25), wave(1.7, 25)], "v")
+    assert not any(AV.washed([wave(0, b), wave(s, b)], "v") for b, s in ((25, 0.0), (25, 0.3), (0, 0.0), (0, 2.5)) for _k in range(20)), "疊得起來、沒有起伏的一個字都不能多"
+    assert not any("起伏的位置對不上" in page(0.02, s)[0].text for s in (400, 500))
+    far = page(0.02, 400, later=60 * 9, jde_avg=True)[0]
+    assert "沒有和 run 1 平均" in far.text and "照樣平均" not in far.text, far.text[:500]
+    more = page(0.02, 400, jde_2d=True)[0]
+    mesh = [(a, c) for a in more.fig_.axes for c in a.collections if isinstance(c, QuadMesh) and a.get_ylabel().startswith("I (")]
+    assert len(mesh) == 1 and mesh[0][0].get_ylim()[0] < -700 and mesh[0][0].get_ylim()[1] > 700, "正、負要拼成一張"
+    top = next(a for a in more.fig_.axes if "疊在一起" in a.get_title())
+    assert [str(t.get_text()).split("　")[0] for t in top.get_legend().get_texts()] == ["I⁺", "|I⁻|"] and more.cards == page(0.02, 400)[0].cards, "加畫不會改到數字"
+    return f"± 蓋住真的差 {100 * np.mean([g[0] for g in got]):.0f} %；I⁺ + I⁻ 的 ± {got[0][1]:.0f} μA、ΔI 的 {got[0][2]:.0f} μA；沒有差的不說有；不是同一次的不平均"
+
+
+def check_two_kinds_v2225():
+    """只有一邊先跳一小步的磁場（使用者 2027-01-01 的圖、「JDE僅判斷最小的IC對嗎」）：另一邊到同樣的電流真的還是 0 → 這就是二極體效應的定義，照算、不標；
+    電壓本來就在慢慢長（靠近 T_c）、中間多一小格的 → 兩邊都讀真的那一跳，不會變成一個假的 η；自己改成讀那一小步的 → 結果卡標不可信、寫怎麼看。"""
+    from dataclasses import replace
+    from .analysis2d import diode as D
+    rng, B, g = np.random.default_rng(22252), np.linspace(-9, 9, 73), np.linspace(0, 7.2e-4, 151)
+    main = lambda b: 5.2e-4 + 4.5e-5 * np.exp(-(b / 2.5) ** 2)      # noqa: E731
+
+    def page(where, creep=0.0):
+        its = []
+        for k, s in enumerate((1, -1)):
+            V = np.array([np.where(g > main(b), 6e-4 + 7 * (g - main(b)), np.where(where(b, s) & (g > 3.1e-4 + 2e-6 * abs(b)), 2.5e-5, 0)) + creep * (g / 4.8e-4) ** 2 for b in B]) + rng.normal(0, 6e-7, (73, 151))
+            it = _warm_map(s, 61 + k, "clean", 60, None, T=1.3, nB=5, run=61 + k)[0]
+            S, F = np.repeat(1e-3 * B[:, None], 151, 1), np.repeat(s * g[None], 73, 0)
+            it.m = replace(it.m, slow=replace(it.m.slow, values=S), fast=replace(it.m.fast, values=F), z=replace(it.m.z, values=s * V), even=None)
+            its.append(it)
+        return _run_page(D.NAME, its)
+    one, both, none, real = page(lambda b, s: 3 < s * b < 8, 1.1e-4), page(lambda b, s: 3 < abs(b) < 8, 1.1e-4), page(lambda b, s: False, 1.1e-4), page(lambda b, s: 3 < s * b < 8)
+    for r in (one, both, none):
+        eta = re.search(r"([\d.]+) %", dict(r.cards)["η 最大"])
+        assert float(eta.group(1)) < 3 and abs(float(re.match(r"([\d.e+]+)", dict(r.cards)["ΔI 最大"]).group(1)) - 1130) < 18, r.cards
+    assert all(D.TWO_KINDS not in r.doubt.values() for r in (both, none, real)), (both.cards, both.doubt, none.doubt, real.doubt)
+    assert abs(float(re.search(r"[+−]([\d.]+) %", dict(real.cards)["η 最大"]).group(1)) - 25) < 3, real.cards
+    q, B_ = dict(p=np.full(3, 5.2e-4), n=np.full(3, 3.15e-4), B=np.array([-1e-3, 0, 1e-3])), np.array([-1e-3, 0, 1e-3])      # 直接看那兩條電壓：另一邊還是 0 嗎
+    line = lambda small, creep: _grid(B_, g, np.array([np.where(small & (g > 3.1e-4), 2.5e-5, 0) + np.where(g > 5.2e-4, 6e-4, 0) + creep * (g / 4.8e-4) ** 2] * 3), ("y_field", "T"), ("appl_current", "A"), ("meas_voltage_K2", "V"), "current_bias")      # noqa: E731
+    for creep, want in ((0.0, True), (1.1e-4, False)):
+        assert D.still_zero(dict(m=line(False, creep), side=1), dict(m=line(True, creep), side=1), q, 1, False) is want, creep
+    return f"慢慢長出來的兩邊都讀真的那一跳；另一邊真的是 0 的（{dict(real.cards)['η 最大']}）、兩邊都有（{dict(both.cards)['η 最大']}）、都沒有的不標"
+
+
+def check_fill_v2225():
+    """電流掃大一點補掃空著的那一段（使用者 2027-01-01「我晚點補掃這個溫度」）：原本的掃到 600 μA、補掃的用掃場 notebook 的程式真的量（只細量跳的附近，每個磁場的電流點不一樣）。
+    接起來以後 Ic 是對的、那一段不再寫「沒掃到」；補掃的只蓋到一部分 → 剩下的照寫；兩次差太多 → 不接；補掃的自己也沒掃到 → 寫補掃的那一筆。"""
+    from dataclasses import replace
+    from .analysis2d import diode as D
+    from .core import evenout as EO
+    rng, wide = np.random.default_rng(22251), np.linspace(-9, 9, 73)
+    size = lambda b, s: 1e-6 * (430 + 230 * np.exp(-((b + 1.5 * s) / 2.6) ** 2))      # noqa: E731
+
+    def item(s, run, S, F, Z, even=None):
+        it = _warm_map(s, run, "clean", 60, None, T=1.3, nB=5, run=run)[0]
+        it.m = replace(it.m, slow=replace(it.m.slow, values=S), fast=replace(it.m.fast, values=F), z=replace(it.m.z, values=Z), even=even)
+        return it
+    g = np.linspace(0, 6e-4, 121)
+    first = [item(s, 41 + k, np.repeat(1e-3 * wide[:, None], 121, 1), np.repeat(s * g[None], 73, 0),
+                  s * (np.array([np.where(g > size(b, s), 6e-4 + 7 * (g - size(b, s)), 0) for b in wide]) + rng.normal(0, 6e-7, (73, 121)))) for k, s in enumerate((1, -1))]
+
+    def again(B, top, lift=1.0):
+        ic = lambda b, s: lift * size(b, s)      # noqa: E731
+        kept, *_ = _run_scan(lambda i, b, s: 6e-4 + 7 * (i - ic(b, s)) if i > ic(b, s) else 0.0, DO=1, CONTACTS="I+_1, V+_2, V-_3, I-_4", T_K=1.3, I_MAX=top, B=B, NOTE="", PASSES=1)
+        out = []
+        for (name, n), rows in kept.items():
+            S, F, Z, e = EO.even(*np.array(rows).T)
+            out.append(item(1 if "I_0_I+" in name else -1, 50 + n, S, F, Z, e))
+        assert len(out) == 2
+        return out
+
+    def page(extra):
+        r = _run_page(D.NAME, first + extra)
+        ax = r.fig_.axes[0]
+        line = {s: next(ln for ln in ax.lines if str(ln.get_label()).startswith("I⁺" if s > 0 else "I⁻") and len(ln.get_xdata()) > 20) for s in (1, -1)}
+        tri = [ln for a in r.fig_.axes for ln in a.lines if "沒掃到" in str(ln.get_label())]
+        off = np.concatenate([np.abs(np.asarray(ln.get_ydata(), float)) - 1e6 * size(np.asarray(ln.get_xdata(), float), s) for s, ln in line.items()])
+        return r, tri, off[np.isfinite(off)], max(np.nanmax(np.abs(np.asarray(ln.get_ydata(), float))) for ln in line.values())
+    r, tri, off, most = page([])
+    assert tri and not r.filled and most < 601 and "電流沒掃到 Ic" in r.text
+    r, tri, off, most = page(again((-5, 5, 0.25), 9e-4))
+    assert set(r.filled) == {(41, 1), (42, -1)} and not tri and "電流沒掃到 Ic" not in r.text and "原本掃到 600 μA" in r.text, (r.filled, r.text[:600])
+    assert most > 640 and np.percentile(np.abs(off), 90) < 12, (most, np.percentile(np.abs(off), 90))
+    worst = float(np.percentile(np.abs(off), 90))
+    r, tri, off, _ = page(again((-5, 5, 0.25), 9e-4, 1.08))
+    assert not r.filled and tri and "沒有換成補掃的" in r.text and "電流沒掃到 Ic" in r.text, "兩次差 8 % 不能接"
+    r, tri, off, _ = page(again((-5, 5, 0.25), 6.4e-4))                       # 補掃的也還不夠大：頂端那幾個磁場照樣沒有
+    assert r.filled and tri and any("掃到 640" in ln and "run 51" in ln for ln in r.text.splitlines() if "沒掃到 Ic" in ln), r.text[:700]
+    return f"接起來以後九成的磁場差不到 {worst:.0f} μA；差 8 % 的不接；補掃的自己也不夠大 → 寫那一筆"
+
+
+def check_legend_path_v2225():
+    """圖例不壓在線上（使用者 2027-01-01 的影片）：一格就跳上去的線，那一段沒有資料點，也要看得出被蓋住；移開之後真的沒有蓋到、標題還在。本來就沒有蓋到的不動。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .analysis1d import _common as C
+    i = np.linspace(0, 950, 190)
+    steps = np.where(i < 330, 0, 7) + np.where((i > 640) & (i < 700), 80, 0) + np.where(i > 700, 15, 0) + np.where(i > 830, 40, 0) + np.where(i > 900, 25, 0) + 90 * (np.abs(i - 333) < 4)
+    noisy = 50 + 8 * np.sin(i / 3)
+    for name, y, place, move in (("跳上去的那一段", steps, "center right", True), ("空的角落", np.where(i > 700, 80.0, 0.0), "upper left", False), ("抖得很密的", noisy, "center right", True)):
+        fig = Figure(figsize=(3.2, 4.4), dpi=100, layout="constrained")
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot()
+        ax.plot(i, y, lw=1.5, label="0")
+        ax.set(xlabel="I (μA)", ylabel="dV/dI (Ω)", ylim=(-5, 105))
+        ax.legend(title="dV/dI @ B (mT)", fontsize=7, title_fontsize=7, loc=place)
+        C.free_inner_legends(fig)
+        fig.canvas.draw()
+        n = C.tidy_legends(fig, fig.canvas.get_renderer(), drawn=True)
+        fig.canvas.draw()
+        lg = ax.get_legend()
+        assert bool(n) == move, (name, n)
+        box = lg.get_window_extent(fig.canvas.get_renderer())
+        q = ax.transData.transform(np.column_stack([i, y]))
+        t = np.linspace(0, len(q) - 1, 20000)
+        x, v = (np.interp(t, np.arange(len(q)), q[:, k]) for k in (0, 1))
+        assert not ((x > box.x0) & (x < box.x1) & (v > box.y0) & (v < box.y1)).any() and lg.get_title().get_text() == "dV/dI @ B (mT)", name
+    return "跳上去的那一段、抖得很密的都移開；沒有蓋到的不動；標題留著"
+
+
 def check_peaks_v2224():
     """使用者 2027-01-01「有數個peak都要能判斷」：一條 IV 上有幾跳就認出幾個、各在哪裡（已知答案；一樣粗的、只細量幾段的、有雜訊和跳點的）；沒有一下子跳的一個都不能說有。
     0→+I、0→−I 一對在色圖上拼成一張（少幾個磁場、格子不一樣也可以）；Ic 差十倍的，補的點不能被說成「先跳一小步」。"""
@@ -11919,6 +12359,21 @@ def check_warm_jump_v2224():
             gone, many = gone + int(np.isnan(q["v"]).sum()), many + len(true)
         assert off <= 0.05 * many and gone <= 0.05 * many, (kind, n, stop, off, gone, many)
         said.append(off + gone)
+    # 電流只掃到 Ic 上面一點、看不到更上面那一跳（v2.225.0）：以前線掉到電壓剛開始長的地方，或整段空著
+    rng, B, g = np.random.default_rng(22254), np.linspace(-15, 15, 61), np.linspace(0, 7.8e-4, 201)
+    for main in (lambda b: 5.3e-4 + 4.6e-5 * np.exp(-(b / 2.5) ** 2), lambda b: 1e-6 * (495 + 72 * np.exp(-(b / 2.2) ** 2) + 26 * np.cos(b / 1.7))):
+        for size in (2e-5, 1.1e-4):
+            ic = np.array([main(b) for b in B]) * (1 + rng.normal(0, 0.006, len(B)))
+            V = np.array([np.where(g > x, 6e-4 + 7 * (g - x), 0) + size * np.minimum(g / 4.9e-4, 1.15) ** 3 for x in ic]) + rng.normal(0, 8e-7, (len(B), len(g)))
+            q = T.item_parts(_grid(1e-3 * B, g, V, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage_K2", "V"), "current_bias"), {}, 1.0, 1)[0]
+            bad = int((~(np.abs(q["v"] - ic) < 1.1e-5)).sum())
+            assert bad <= 2, (size, bad, np.round(1e6 * q["v"])[::6], np.round(1e6 * ic)[::6])
+            said.append(bad)
+    # 接面早就跳了、照 V = R·I 上去，上面才是大的一跳：那一跳不是接面的 Ic
+    x = 1.2e-4 * (1 + 0.5 * np.exp(-(B / 4) ** 2))
+    V = np.array([np.where(g > a, 0.5 * np.sqrt(np.maximum(g ** 2 - a ** 2, 0)), 0) + np.where(g > 4.5e-4, 2e-3 + 9 * (g - 4.5e-4), 0) for a in x]) + rng.normal(0, 8e-7, (len(B), len(g)))
+    q = T.item_parts(_grid(1e-3 * B, g, V, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage_K2", "V"), "current_bias"), {}, 1.0, 1)[0]
+    assert np.nanmax(np.abs(q["v"] - x)) < 2e-5, np.round(1e6 * q["v"])[::6]
     # 正負其實一樣大、只是每次跳的地方不一樣：不能說有二極體效應；真的有的要說有
     flat, odd = (_run_page(D.NAME, [_warm_map(s, 500 + s, "creep", 60, None, run=71 + (s < 0), split=w)[0] for s in (1, -1)]) for w in (0.0, 0.12))
     assert "看不出" in flat.text and "跟著磁場反號" not in flat.text, flat.text[:600]
@@ -12458,7 +12913,7 @@ def check_style_told_v2216():
         assert any(t.startswith(word) for t in said) and not untold(r.fig_), (page, word, said, untold(r.fig_))
         for ax in r.fig_.axes:                                                  # 一張圖、一種只寫一次，排在最後面
             t_ = [t.get_text() for t in ax.get_legend().get_texts()] if ax.get_legend() else []
-            mine = [k for k, t in enumerate(t_) if re.match("淡色：|淡的點：|空心：|細線：", t)]
+            mine = [k for k, t in enumerate(t_) if re.match("淡色：|淡的點：|空心：|細線：|±：", t)]
             assert len(mine) == len({t_[k] for k in mine}) and mine == list(range(len(t_) - len(mine), len(t_))), (page, t_)
         SK.add = lambda ax: 0
         try:
@@ -22440,6 +22895,7 @@ def run_gui_sets(rep, timeout=60):
         from .analysis2d import diode as D
         from .gui import guide as GU, pairbar as PB, setrail as SR, theme as T
         from .gui.app import App, prepare
+        from .gui.style import SIZE_MODES as SR_SIZES
         gc.collect()
         d = TMP.mkdtemp("lta_sets_")
         spec = [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])]
@@ -22568,6 +23024,45 @@ def run_gui_sets(rep, timeout=60):
             assert f"run {ids[0]}&{ids[1]}" in app.result.text, app.result.text[:200]
             app.set_params({"aux_ic": True})
             pump(lambda: app.result.text.count(" peak：") == 2, "兩邊的 peak", extra=20)
+            # 掃場 2D 的 notebook：照選的那一筆先填好、填錯會說、存得出來（v2.225.0）
+            w_ = GU.action_map(app)["scan_nb"]()
+            got_ = {k: v.get() for k, v in w_.lta_vars.items()}
+            assert got_["T"] == "0.9" and got_["pins"].replace(" ", "") == "I+_1,V+_2,V-_3,I-_4" and float(got_["top"]) > 0 and got_["field"].count(",") == 2, got_
+            w_.lta_vars["field"].set("-3, 3")
+            root.update()
+            assert w_.lta_said.cget("text").startswith("✗") and w_.lta_make(os.path.join(d, "no.ipynb")) is None and not os.path.exists(os.path.join(d, "no.ipynb"))
+            w_.lta_vars["field"].set("-3, 3, 0.5")
+            w_.lta_vars["top"].set("")
+            root.update()
+            assert "還沒填：電流最大" in w_.lta_said.cget("text"), w_.lta_said.cget("text")
+            with open(w_.lta_make(os.path.join(d, "掃場.ipynb")), encoding="utf-8") as f_:
+                top_ = "".join(json.load(f_)["cells"][0]["source"]).split("以下不用改")[0]
+            assert "T_K = 0.9" in top_ and "I_MAX = None" in top_ and "B = (-3, 3, 0.5)" in top_, top_
+            w_.destroy()
+            # 設定的小視窗不擋圖（v2.225.0）：圖固定大小、填滿視窗都看一次
+            app.gui_settings["rows_side"] = True
+            kept = {k: app.style_vars[k].get() for k in ("size_mode", "fig_w", "fig_h")}
+            for w_, h_, mode in ((500, 400, 1), (800, 500, 0)):
+                for k, v in (("fig_w", str(w_)), ("fig_h", str(h_)), ("size_mode", SR_SIZES[mode])):
+                    app.style_vars[k].set(v)
+                app._restyle()
+                pump(extra=20)
+                app._set_style_rows({"size"})
+                pump(extra=20)
+                b, c = app._rows_box, app.canvas.get_tk_widget()
+                where = app._seat_rows(b, app.plot_host)
+                root.update()
+                over = min(b.winfo_rootx() + b.winfo_width(), c.winfo_rootx() + c.winfo_width(), app.plot_host.winfo_rootx() + app.plot_host.winfo_width()) - max(b.winfo_rootx(), c.winfo_rootx())
+                high = min(b.winfo_rooty() + b.winfo_height(), c.winfo_rooty() + c.winfo_height(), app.plot_host.winfo_rooty() + app.plot_host.winfo_height()) - max(b.winfo_rooty(), c.winfo_rooty())
+                if app._text_open and app.text.winfo_height() > b.winfo_height():
+                    assert where != "over" and (over <= 0 or high <= T.px(14)), (mode, where, over, high)
+                assert b.winfo_rootx() + b.winfo_width() <= root.winfo_rootx() + root.winfo_width() and b.winfo_rooty() + b.winfo_height() <= root.winfo_rooty() + root.winfo_height(), "小視窗要整個看得到"
+                app._set_style_rows(set())
+            for k, v in kept.items():
+                app.style_vars[k].set(v)
+            app._restyle()
+            app.gui_settings.pop("rows_side", None)
+            pump(extra=20)
             app.set_params({"aux_ic": False})
             app.select_run_ids(ids[:1])
             pump(lambda: span()[0] > -0.1 * span()[1], "只選一筆", extra=20)
@@ -29992,6 +30487,14 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("清單照日期分段、月曆：連著的同一天、今天昨天、跨過半夜、選一段日子（v2.216.0）", check_days_v2216)
     rep.check("清單左邊的括號：哪幾筆是同一次量測（v2.224.0）", check_rounds_v2224)
     rep.check("靠近 T_c：還沒跳就先長出來的電壓不是 Ic、跳上去就停的掃法（已知答案）（v2.224.0）", check_warm_jump_v2224)
+    rep.check("掃場 2D 的 notebook：接假儀器真的跑一次（v2.225.0）", check_scan2d_nb_v2225)
+    rep.check("掃場 2D 的 notebook：每個溫度的 I⁺ + I⁻ 疊在一起（已知答案；v2.225.0）", check_scan_temps_v2225)
+    rep.check("掃場 2D 的 notebook：掃的電流不夠大，先提醒、停下來問（v2.225.0）", check_scan_range_v2225)
+    rep.check("電流沒掃到 Ic 的磁場：ΔI、I⁺ + I⁻ 畫下限（v2.225.0）", check_least_v2225)
+    rep.check("同一次量測的兩趟溫度在飄：照樣平均、± 怎麼算（已知答案；v2.225.0）", check_drift_v2225)
+    rep.check("最大的 η 是一小步和主要的跳相減：標不可信（v2.225.0）", check_two_kinds_v2225)
+    rep.check("電流掃大一點補掃空著的那一段：接進原本那一張（已知答案；v2.225.0）", check_fill_v2225)
+    rep.check("圖例不壓在線上：一格就跳上去的那一段也算（v2.225.0）", check_legend_path_v2225)
     rep.check("有幾個 peak 就認出幾個；+I、−I 一對在色圖上拼成一張（已知答案）（v2.224.0）", check_peaks_v2224)
     rep.check("細量的範圍跟著 Ic 移動的掃場：每個磁場的電流都不一樣（已知答案）（v2.224.0）", check_moving_window_v2224)
     rep.check("好幾個溫度的 JDE 一列一個溫度、η 對溫度（已知答案）（v2.224.0）", check_jde_rows_v2224)

@@ -92,7 +92,7 @@ class DbMixin:
 
     @classmethod
     def db_label(cls, path):
-        """v2.98.0（使用者建議 2）：資料庫選單只顯示樣品名＋日期·編號（「Ann_19__21_winnie_003　12-20·01」），
+        """v2.98.0（使用者建議 2）：資料庫選單只顯示樣品名＋日期·編號（「樣品A_003　12-20·01」），
         不是整個檔名（被切掉）；完整路徑在滑鼠提示。名稱不是 <樣品>_<日期>_NN.db 的照原本的檔名。"""
         stem = os.path.splitext(os.path.basename(str(path)))[0]
         m = cls._DB_NAME_RE.match(stem)

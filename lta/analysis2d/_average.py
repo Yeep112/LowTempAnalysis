@@ -204,6 +204,7 @@ def average(qs, reading):
             fill = np.convolve(np.pad(fill, 2, mode="edge"), np.ones(5) / 5, mode="valid")
             with np.errstate(divide="ignore", invalid="ignore"):
                 err = np.hypot(err, np.nan_to_num(np.abs(np.gradient(fill, a["B"])), posinf=0.0) * loose / n)
+        out["offs_" + kind], out["share_" + kind] = off, T68.get(K - 1, 1.05) * whole / np.sqrt(K)
         out[kind], out["raw_" + kind], out["more_" + kind], out["sure_" + kind] = y, np.full(len(y), np.nan), more, err
         ok = np.isfinite(y)
         said[kind] = dict(n=K, rand=rand, whole=whole, was=float(np.median(single[ok])), now=float(np.median(err[ok])), stay=float(np.median(np.sqrt(stay[ok]))), step=step)
@@ -237,12 +238,28 @@ def _turns(a, b):
     return i is not None and j is not None and OS.together(i, j)
 
 
-def together(parts, line, same, up, apart, shift, reading, align=False, trace=None):
+def paired(a, b):
+    """平均過的正、負兩條，是不是每一趟都輪流量的（每個磁場 +I、−I 接著掃；v2.225.0）：一起飄的溫度兩邊一樣大，相減就抵消了。"""
+    p, q = a.get("each") or [], b.get("each") or []
+    return bool(p) and len(p) == len(q) and "offs_v" in a and "offs_v" in b and all(_turns(x, y) for x, y in zip(p, q))
+
+
+def odd_error(a, b, kind, ep, en):
+    """I⁺ + I⁻ 的 ±（A）。平常就是兩邊的 ± 合起來；每一趟都輪流量的，整條一起差的那一部分兩邊抵消，只算「差得不一樣多」的（v2.225.0）。"""
+    if not paired(a, b) or "offs_" + kind not in a or "offs_" + kind not in b:
+        return np.hypot(ep, en)
+    k = len(a["each"])
+    left = float(np.std(np.asarray(a["offs_" + kind]) - np.asarray(b["offs_" + kind]), ddof=1)) * T68.get(k - 1, 1.05) / np.sqrt(k)
+    return np.sqrt(np.maximum(ep ** 2 - a["share_" + kind] ** 2, 0.0) + np.maximum(en ** 2 - b["share_" + kind] ** 2, 0.0) + left ** 2)
+
+
+def together(parts, line, same, up, apart, shift, reading, align=False, trace=None, one=None):
     """parts 裡同樣條件重掃的平均起來 → (新的 parts, [(平均的那一份, [(沒有平均的那一張, 為什麼)…])…])。沒有可以平均的 → 原本的 parts。
     align（v2.199.0）：只是整條移了的，對齊之後再平均。
+    one(a, b)（v2.225.0，使用者 2027-01-01「軟體要能分析這種平均後的數據」）：兩張是不是同一次量測的兩趟。是的話整條差很多（溫度還在飄）也平均，差多少寫出來、算進 ± 裡。
     trace（v2.213.0）：很小的先跳那一步，電壓先平均再找（`_pooled.lift`）；兩張只差在那一步一張看得到、一張看不到的，也算同一個狀態。"""
     lift = (lambda use: PO.lift(use, trace)) if trace is not None else None
-    log, gone, new = [], set(), {}
+    log, gone, new, drift = [], set(), {}, []
     for g in groups(parts, same, up):
         use, bad = [g[0]], []
         for q in g[1:]:
@@ -252,6 +269,10 @@ def together(parts, line, same, up, apart, shift, reading, align=False, trace=No
             if why in ("差太多", "跳點") and lift is not None and not alike(g[0], c, PO.main_line, shift) and PO.only_hidden(g[0], c, lambda a, b: alike(a, b, line, shift)):
                 a_, b_ = lift([g[0], c])
                 why = why if a_ is g[0] or alike(a_, b_, line, shift) else ""
+            if why in ("差太多", "跳點") and one is not None and one(g[0], q):      # 同一次量測的下一趟：照樣平均，差多少寫出來
+                y_, z_ = line(g[0]), differ(g[0]["B"], None, q["B"], line(q))
+                drift.append((id(g[0]), q["run"], float(np.nanmedian(z_ / np.where(y_ > 0, y_, np.nan)) - 1)))
+                c, why = q, ""
             if why:
                 bad.append((q, why))
             else:
@@ -259,6 +280,7 @@ def together(parts, line, same, up, apart, shift, reading, align=False, trace=No
                 gone.add(id(q))
         if len(use) > 1:
             new[id(g[0])] = average(lift(use) if lift is not None else use, reading)
+            new[id(g[0])]["drift"] = [(r, x) for k, r, x in drift if k == id(g[0])]
         log.append((new.get(id(g[0]), g[0]), bad))
     if not new:
         return parts, log
@@ -268,6 +290,26 @@ def together(parts, line, same, up, apart, shift, reading, align=False, trace=No
             if "sure_" + kind not in q:
                 q["more_" + kind], q["sure_" + kind] = reading(q, kind)
     return out, log
+
+
+def washed(qs, kind):
+    """每一張的起伏疊不疊得起來（v2.225.0）：起伏比雜訊大很多、位置卻對不上 → True，平均會把起伏抹掉（磁通每次停的地方不一樣，峰就左右錯開）。"""
+    a, out = qs[0], []
+    for q in qs:
+        y = q[kind] if q is a else differ(a["B"], None, q["B"], q[kind])
+        ok = np.isfinite(y)
+        if ok.sum() < max(20, 0.8 * len(y)):
+            return False
+        o = np.argsort(a["B"], kind="stable")
+        B, y = a["B"][o], np.interp(a["B"][o], a["B"][o][ok[o]], y[o][ok[o]])
+        noise = RE.scatter(y)
+        y = np.convolve(np.pad(y, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+        x = (B - B.mean()) / max(np.ptp(B), 1e-30)
+        y = y - np.polyval(np.polyfit(x, y, 2), x)                           # 整條的高低、圓頂不算，只看起伏
+        if not np.std(y) > 2.0 * noise / np.sqrt(5) or not np.std(y) > 0.3 * float(np.median(np.diff(a["g"]))):
+            return False
+        out.append(y)
+    return bool(min(np.corrcoef(p, q)[0, 1] for i, p in enumerate(out) for q in out[i + 1:]) < 0.4)
 
 
 def who(q):
@@ -332,6 +374,9 @@ def words(log, line_kind, cur, ss=1.0, bu=""):
         found = max((int(np.sum(m["pooled"])) for m in q.get("each", []) if "pooled" in m), default=0)
         if found:                                                            # 很小的先跳那一步（`_pooled.py`，v2.213.0）
             out.append(f"  先跳的那一小步單獨一張看不到：有 {found} 個磁場是 {len(q['each'])} 張的電壓先平均才找到的（主要那一跳照舊各自找再平均）")
+        out += [f"⚠ {side} run {r} 整條比 run {q['runs'][0]} {'大' if x > 0 else '小'} {100 * abs(x):.1f} %（溫度可能還沒穩）：是同一次量測，照樣平均，這個差算進 Ic、ΔI 的 ±" for r, x in q.get("drift") or []]
+        if "runs" in q and washed(q["each"], line_kind if np.isfinite(q["each"][0][line_kind]).any() else "v"):
+            out.append(f"⚠ {side} 每一張起伏的位置對不上（run {who(q)}）：平均會把起伏抹掉，不能拿平均的看週期。可能是磁通每次停的地方不一樣；先一張一張疊著看")
         out += slid_words(q.get("slid") or [], q["runs"][0], ss, bu) if "runs" in q else []
         out += [f"⚠ {side} run {b['run']} 沒有和 run {q['run']} 平均：{WHY[why]}" for b, why in bad if why != "太少"]
     if any(why == "太少" for _q, bad in log for _b, why in bad):

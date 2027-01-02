@@ -169,6 +169,7 @@ class Result:
     hide_aux: tuple = ()          # v2.168.0 這張圖用不到的「輔助」（P.aux 的 key，例如溫度不夠多）：那一列先不列
     advice: list = field(default_factory=list)   # v2.172.0「量測建議」多寫的幾行（文字結果最下面那一段；還缺哪幾張由畫面自己加）
     taken: dict = field(default_factory=dict)       # v2.217.0 在這一頁的線上手動拿掉的點 {run: 幾點}：文字結果、論文圖說會寫（core/takenout.py）
+    filled: dict = field(default_factory=dict)      # v2.225.0 電流沒掃到 Ic 的那一段已經用另一筆補上了：{(run, 哪一邊): (從, 到)}（core/limits.reach_words 不再提那一段）
     file_cards: list = field(default_factory=list)  # 只存進結果檔（.mtres.json 的 results.cards）、不顯示在圖上方的數值：[(名稱, 文字), …]
 
 

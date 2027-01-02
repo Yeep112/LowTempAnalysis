@@ -201,7 +201,8 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False, crept
         got = BL.own_jump(W, BL.plateau(W, begin), noise, g)
         if got is not None:                                               # 平常的找法讀得對就照平常的
             t = _find(s, D, gm, lock, static, lo, hi, keep, k, first, own, True)
-            return _own_jump(t, got, W, noise, g, lo, hi) if _off_jump(t, got, g) > 0.05 else t
+            off = np.isnan(t["v"][got["rows"]]).mean() > 0.2 if got["kind"] == "only" else _off_jump(t, got, g) > (0.02 if got["kind"] == "creep" else 0.05)
+            return _own_jump(t, got, W, noise, g, lo, hi) if off else t
     U, nU = _volts(g, W, noise) if lock else (W, noise)                   # 「跳上去了沒有」要看電壓：lock-in 的正常態是定值，先積分回去（v2.208.0；以前寫成沒掃到、或描到 bulk）
     short = LM.reach(g, U, nU)                                           # 電流有沒有掃到 Ic（v2.206.0）
     score = RD.peaks_score(A)

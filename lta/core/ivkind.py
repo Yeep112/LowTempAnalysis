@@ -396,7 +396,7 @@ def gate(func, name, what, warm=False, needs_T=False):
         res = func(fig, keep, dict(p, _over=[(it.T, top) for it, top in far]) if far else p)
         _tell(res, [w for w in no if not any(w[0] is it for it, _top in far)], unsure, seen, what, _warm(warm, p))
         LM.tell(res, over_words(far), "最低溫的幾筆電流沒掃到 Ic（見下面的說明），真正最大的 Ic 比這個大" if any(it.T < min(k.T for k in keep if k.T is not None) for it, _t in far) else "", LM.PEAK)
-        LM.tell(res, LM.reach_words(keep, p), "有些磁場電流沒掃到 Ic（見下面的說明），真正的比掃到的大，這個數字不準")
+        LM.tell(res, LM.reach_words(keep, p, getattr(res, "filled", None)), "有些磁場電流沒掃到 Ic（見下面的說明），真正的比掃到的大，這個數字不準")
         LM.tell(res, LM.late_words(keep, p), "有些磁場的 Ic 比開始掃的電流還小、看不到（見下面的說明），真正差最多的可能在那裡", LM.LOW)
         return LO.tell(res, [(it.run_id, LO.NO_T) for it in cold])
     run.lta_needs_sc = what

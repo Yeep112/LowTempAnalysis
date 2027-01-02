@@ -144,6 +144,12 @@ def open_progress(app):
         win.lta_all = ttk.Button(bar, style="Accent.TButton", text="每個溫度的 IV 一起看", command=lambda: go(every, "iv"))
         win.lta_all.pack(side="right", padx=(0, T.px(8)))
         Tooltip(win.lta_all, f"{first or '這個樣品'}：I_c±、I_r±、效率對溫度")
+    def scan():
+        from .scan_nb_ui import open_window
+        return open_window(app)
+    win.lta_scan = ttk.Button(bar, style="Ghost.TButton", text="掃場 notebook…", command=scan)      # v2.225.0：換溫度第一件事就是掃場
+    win.lta_scan.pack(side="left")
+    Tooltip(win.lta_scan, "掃場 2D 的 notebook：+I、−I 每個磁場輪流掃，I_c 和每一個 peak 附近自動量細；選著一筆 2D 就照它先填好")
     win.bind("<Escape>", lambda e: win.destroy())
     win.lta_scroll = sf
 

@@ -15,6 +15,16 @@ NARROW, FINER = 0.7, 0.75      # 範圍要比原本的窄、格子要比原本�
 CLOSE, SEAM = 0.03, 0.04       # 重疊的地方差到最大 Ic 的幾成以內才接；接縫兩邊
 
 
+def scans(q):
+    """這條線用到哪幾筆 → [(那一筆, 已經被換掉的那一段磁場；沒有 = None)…]：寫「電流沒掃到 Ic」、畫三角形的時候要看接上去之後的（v2.225.0）。"""
+    return [(q["coarse"]["it"], q["part"]), (q["fine"]["it"], None)] if "fine" in q else [(q["it"], None)]
+
+
+def filled(parts):
+    """{(run, 哪一邊): (從, 到)}：原本那一筆的哪一段換成補掃的了（core/limits.reach_words 用）。"""
+    return {(int(r), q["side"]): q["part"] for q in parts if "fine" in q for r in (q["coarse"].get("runs") or [q["coarse"]["run"]])}
+
+
 def origin(q):
     """這條線每一點是哪一筆量的（接了補掃、分成好幾筆量接起來的 → 原本那一筆；v2.219.0）。"""
     return np.asarray(q["run_at"]) if "run_at" in q else np.full(len(q["B"]), q["run"])
@@ -34,6 +44,16 @@ def finer(a, b):
     (lo, hi), (x, y) = (np.min(a), np.max(a)), (np.min(b), np.max(b))
     g = grid(a)
     return bool(len(b) >= 2 * J.SIDE + 2 and lo - g <= x and y <= hi + g and y - x <= NARROW * (hi - lo) and grid(b) <= FINER * g)
+
+
+def higher(a, b):
+    """b 是不是補 a 沒掃到 Ic 的那一段（v2.225.0，使用者 2027-01-01「我晚點補掃這個溫度」）：電流掃得比較大、範圍在 a 裡面，a 空著的磁場有一半以上在它裡面。
+    格子粗一點沒關係（到兩倍半）：那裡本來什麼都沒有。"""
+    lost = np.asarray(a.get("beyond", []), bool)
+    if not lost.any() or len(b["B"]) < 2 * J.SIDE + 2 or not b["g"][-1] > 1.03 * a["g"][-1]:
+        return False
+    g, (lo, hi), at = grid(a["B"]), (np.min(b["B"]), np.max(b["B"])), a["B"][lost] if len(lost) == len(a["B"]) else np.zeros(0)
+    return bool(len(at) and np.min(a["B"]) - g <= lo and hi <= np.max(a["B"]) + g and np.mean((at >= lo) & (at <= hi)) >= 0.5 and grid(b["B"]) <= 2.5 * g)
 
 
 def steady(d, wide=9):
@@ -103,7 +123,7 @@ def together(parts, line, same, up, apart=None, loose=None):
     loose(q)：不理「不隨磁場變的橫線」重描一次——補掃的範圍窄，圓頂頂端 Ic 幾乎不變，會被當成橫線拿掉；原本那張（範圍寬）看得出來不是，和它對得上才用（v2.196.0）。"""
     log, gone, out = [], set(), []
     for a in parts:
-        near = [b for b in parts if b is not a and id(b) not in gone and b["side"] == a["side"] and b.get("out") == a.get("out") and same(a, b) and up(a) == up(b) and finer(a["B"], b["B"])]
+        near = [b for b in parts if b is not a and id(b) not in gone and b["side"] == a["side"] and b.get("out") == a.get("out") and same(a, b) and up(a) == up(b) and (finer(a["B"], b["B"]) or higher(a, b))]
         if not near:
             continue
         b = min(near, key=lambda q: abs(q["run"] - a["run"]))
