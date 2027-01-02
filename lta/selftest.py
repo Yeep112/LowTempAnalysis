@@ -12159,6 +12159,81 @@ def check_leave_v2226():
     return f"{len(said)} 種（{'、'.join(said)}）都說對；讀到的電流一半差不到 {np.median(off):.1f} μA、九成 {np.percentile(off, 90):.1f} μA"
 
 
+def check_one_kind_v2227():
+    """v2.227.0：大的那一跳之前電壓先慢慢離開 0 的樣品，描線有的磁場讀到先離開的、有的讀到大的那一跳，JDE 相減就不對（多報五成；另一個溫度寫成看不出差）。
+    已知答案：每個磁場的 I⁺ + I⁻ 和真值比；三個溫度讀同一種；真的先跳一小步的、描線從頭到尾讀同一種的都不動；刪點、拖點、自己選哪一種都有效；方波建議的電流不跟著變。"""
+    from .analysis2d import _leave as LV, diode as D, ic_trace as T
+    from .gui import papercaption as PC
+    run, off = _round_runs(), []
+
+    def page(got, **kw):
+        return _run_page(D.NAME, [q[0] for q in got], size=(9, 12), **kw)
+
+    def asym(r):                                                             # {磁場 mT: (I⁺, I⁻, I⁺ + I⁻)}
+        return {round(float(x[1]), 3): x[2:4] + [x[5]] for x in r.export["dI_vs_B"][1]}
+    for nB, nth in ((73, 1), (37, 0)):                                        # 0.25、0.5 mT 一格
+        got = _leave_pair(1, 0, 0.9, seed=nth, nB=nB)
+        r, old = page(got), page(got, jde_ic=LV.KINDS[3])
+        assert r.text.startswith("Ic = 電壓第一次離開 0") and "全部換成同一種" in r.text.split("\n")[0] and "⚠ 大的" not in r.text, r.text[:300]
+        true, new, was = 1e6 * (got[0][2] - got[1][2]), asym(r), asym(old)
+        both = [(abs(new[b][2] - t), abs(was[b][2] - t)) for b, t in zip(np.round(got[0][1], 3), true) if new[b][2] != "" and was[b][2] != ""]
+        assert len(both) > 0.95 * nB, len(both)
+        off.append((max(q[0] for q in both), max(q[1] for q in both), float(np.median([q[0] for q in both]))))
+        assert off[-1][0] < 10 < 15 < off[-1][1] and off[-1][2] < 2.5, off    # 舊的：最多差 15 μA 以上
+        assert abs(abs(_num(dict(r.cards)["I⁺ + I⁻ 最大"])) - np.abs(true).max()) < 5, (r.cards, np.abs(true).max())
+    got = []
+    for n, (T_, f) in enumerate(((1.7, 1.0), (2.0, 0.8), (2.2, 0.6))):       # 三個溫度
+        for it, B, low in _leave_pair(1, 0, 0.9, f=f, seed=n):
+            it.run_id, it.T = it.run_id + 40 * n, T_
+            it.info = run(it.run_id, 300 * n, 60, "+-"[(it.run_id - 1) % 2], rows=73, T=T_, B=(-9, 9), up=True, step=0.25, n=151, I=3e-4)
+            got.append((it, B, low))
+    r, old = page(got), page(got, jde_ic=LV.KINDS[3])
+    assert r.text.count("磁場造成的") >= 3 and "看不出差" not in r.text and "最高溫度：2.2 K" in r.text, r.text[:900]
+    assert "看不出差" in old.text and "最高溫度：2 K" in old.text and old.text.startswith("⚠ 大的那一跳之前"), old.text[:900]
+    head, rows = r.export["dI_by_T"]
+    eta = [100 * abs(float(x[next(k for k, h in enumerate(head) if "eta" in h)])) for x in rows]
+    want = 100 * float(np.max(np.abs((got[0][2] - got[1][2]) / (got[0][2] + got[1][2]))))      # 編的時候三個溫度的 η 一樣
+    assert len(eta) == 3 and all(abs(x - want) < 4 for x in eta), (head, eta, want)
+    # 自己選：大的那一跳、最小的；一鍵換；圖說寫清楚
+    one = _leave_pair(1, 0, 0.9)
+    big, low = page(one, jde_ic=LV.KINDS[2]), page(one, jde_ic=LV.KINDS[1])
+    assert big.text.startswith("Ic = 大的那一跳") and abs(_num(dict(big.cards)["I⁺ + I⁻ 最大"])) < 6 and low.text.startswith("Ic = 電壓第一次離開 0"), (big.cards, big.text[:200])
+    assert [PC.how_read(q.text)[1] for q in (low, big)] == [3, 4]
+    sent = []
+    for q, name, to in ((low, "改看大的那一跳", LV.KINDS[2]), (big, "改看最小的 Ic（電壓第一次離開 0）", LV.KINDS[1])):
+        next(go for t, go in q.actions if t == name)(type("App", (), {"set_params": lambda self, d: sent.append(d), "category": "2D", "current": {"2D": type("F", (), {"name": D.NAME})}})())
+        assert sent.pop() == {"jde_ic": to}, name
+    # 刪掉一點、拖一點
+    B, at = one[0][1], 20
+    pid = T.point_id(1, 1, at, "v")
+    cut, drag = page(one, tr_exclude=pid), page(one, tr_fix=f"{pid}=77uA")
+    assert asym(cut)[round(B[at], 3)][0] == "" and asym(low)[round(B[at], 3)][0] != "" and cut.taken == {1: 1}, (asym(cut)[round(B[at], 3)], cut.taken)
+    assert abs(float(asym(drag)[round(B[at], 3)][0]) - 77) < 0.5, asym(drag)[round(B[at], 3)]
+    # 不該動的：真的先跳一小步、只有大的那一跳、從頭到尾讀大的那一跳（只提醒）
+    keep = {"小步": [_two_ic(61, 1)[0], _two_ic(62, -1)[0]], "只有一種": [q[0] for q in _leave_pair(1, 0, 0.0, early=False, seed=9)], "都讀大的": _pair_maps()}
+    for name, its in keep.items():
+        r, old = _run_page(D.NAME, its), _run_page(D.NAME, its, jde_ic=LV.KINDS[3])
+        assert r.cards == old.cards and r.text == old.text and "全部換成同一種" not in r.text, (name, r.cards, old.cards, r.text[:200])
+        assert not any("描線混了兩種" in _run_page(q, its).text for q in ("描出隨磁場變的 Ic", "正負對折 2D", "多筆 Ic(B)")), name
+    for name in ("描出隨磁場變的 Ic", "正負對折 2D", "多筆 Ic(B)"):            # 另外三頁照描線：要說、差多少的結果卡標 ⚠
+        r = _run_page(name, [q[0] for q in one])
+        assert "⚠ 描線混了兩種 Ic（run 1 / 2）" in r.text and (name == "多筆 Ic(B)" or {"差最多", "η"} <= set(r.doubt)), (name, r.doubt, r.text[:300])
+    from copy import copy                                                    # 開了平滑：會晚離開 0，要看的是原始的
+    from dataclasses import replace as swap
+    soft = []
+    for it, B_, low_ in one:
+        m, blur = it.map2d(), np.ones(15) / 15
+        two = copy(it)
+        two.m = swap(m, z=swap(m.z, values=np.array([np.convolve(np.pad(v, 7, mode="edge"), blur, "valid") for v in np.asarray(m.z.values, float)])))
+        two.sharp = lambda it=it: it
+        soft.append((two, B_, low_))
+    assert [x[2:6] for x in page(soft).export["dI_vs_B"][1]] == [x[2:6] for x in page(one).export["dI_vs_B"][1]]
+    # 自己限了範圍、選了第二個 Ic：照你的
+    for kw in (dict(tr_lo="100"), dict(tr_use=T.USE[1])):
+        assert not page(one, **kw).text.startswith("Ic = "), kw
+    return f"I⁺ + I⁻ 每個磁場一半差不到 {max(q[2] for q in off):.1f}、最多差 {max(q[0] for q in off):.0f} μA（以前 {max(q[1] for q in off):.0f}）；三個溫度的 η {min(eta):.0f}～{max(eta):.0f} %（真的 {want:.0f}）；真的先跳一小步的、只有一種的都沒有變"
+
+
 def check_small_kept_v2226():
     """真的先跳一小步的樣品：正、負兩邊要用同一種 Ic。以前有的圖整條小台階被丟掉，一邊用小台階、一邊用主要那一跳去減，正負差錯好幾成。"""
     from .analysis2d import diode as D
@@ -30623,6 +30698,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("掃場 2D 的 notebook：電壓第一次離開 0 的地方（V18；已知答案；v2.226.0）", check_scan_first_v2226)
     rep.check("JDE：電壓第一次離開 0 的地方，往上掃、往下掃一起比（已知答案；v2.226.0）", check_leave_v2226)
     rep.check("先跳一小步的樣品：正、負兩邊用同一種 Ic（v2.226.0）", check_small_kept_v2226)
+    rep.check("JDE：每個磁場、每個溫度用同一種 Ic（已知答案；v2.227.0）", check_one_kind_v2227)
     rep.check("同一次量測每一趟的細節（v2.226.0）", check_passes_v2226)
     rep.check("同一次量測的兩趟溫度在飄：照樣平均、± 怎麼算（已知答案；v2.225.0）", check_drift_v2225)
     rep.check("最大的 η 是一小步和主要的跳相減：標不可信（v2.225.0）", check_two_kinds_v2225)

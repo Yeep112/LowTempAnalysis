@@ -405,8 +405,8 @@ def ic_overlay(fig, items, p):
             data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
     told, again, vs_field = [], [], is_field(m0.slow.name, m0.slow.unit)
     if vs_field and method == IC_TRACE_M:                                           # 沒有零電壓的磁場（v2.207.0）
-        from .ic_trace import dead_of
-        notes += dead_of(items, p, ps, us)
+        from .ic_trace import dead_of, places_of
+        notes += places_of(items, p) + dead_of(items, p, ps, us)
     if vs_field and len(data) > 1:
         data, told, again = _again(data, (lambda a, b: bool(FL.apart(items, [(a, b)]))) if p.get("jde_avg") else None, bool(p.get("jde_align")))
         items = [d["it"] for d in data]

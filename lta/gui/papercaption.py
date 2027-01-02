@@ -49,7 +49,8 @@ def how_read(text):
     m = re.search(r"已扣掉電流零點(?: ([−\-+]?[0-9.]+(?:e[−\-+]?\d+)?\s*[A-Za-zμ]+)|：)", t)
     first = any(w in t for w in ("現在用第一個 Ic", "這裡用的是第一個 Ic", "，Ic 用這裡的 "))
     second = any(w in t for w in ("現在用第二個 Ic", "這裡用的是第二個 Ic"))
-    return (m[1] or "?") if m else "", 0 if first and second else 1 if first else 2 if second else 0
+    at_zero = 3 if t.startswith("Ic = 電壓第一次離開 0") else 4 if t.startswith("Ic = 大的那一跳") else 0      # JDE 頁換過的（v2.227.0）
+    return (m[1] or "?") if m else "", at_zero or 0 if at_zero or first and second else 1 if first else 2 if second else 0
 
 
 # ---------------------------------------------------------------- 一個一個名字
@@ -160,7 +161,9 @@ def panel(kid, n, spec, lang):
         out.append(f"{'每條' if len(fact['mean']) >= len(names) else '有些線'}是同樣條件重掃的 {n} 張平均" if zh else f"{'Each curve is' if len(fact['mean']) >= len(names) else 'Some curves are'} the average of {n} repeated scans")
     if n == 0 and fact.get("which"):
         out.append((("Ic 取最先離開零電壓的地方（主要跳上去之前先跳的那一小步）", "Ic is taken at the first small step out of the zero-voltage state, before the main jump"),
-                    ("Ic 取主要跳上去的地方，沒有用之前先跳的那一小步", "Ic is taken at the main voltage jump; the smaller step at lower current is not used"))[fact["which"] - 1][0 if zh else 1])
+                    ("Ic 取主要跳上去的地方，沒有用之前先跳的那一小步", "Ic is taken at the main voltage jump; the smaller step at lower current is not used"),
+                    ("Ic 取電壓第一次離開 0 的電流（扣掉串聯的小電阻之後，超過雜訊五倍）", "Ic is the current at which the voltage first departs from zero (five times the noise, after subtracting a small series resistance)"),
+                    ("Ic 取大的那一跳的電流；在那之前電壓已經先離開 0", "Ic is taken at the large voltage jump; the voltage departs from zero at a lower current"))[fact["which"] - 1][0 if zh else 1])
     if n == 0 and fact.get("zero"):
         v = fact["zero"]
         out.append(("每一對各扣了自己的電流零點：〔多少〕" if zh else "The current offset of each pair has been subtracted: 〔values〕") if v == "?" else f"已扣掉電流零點 {v}" if zh else f"A current offset of {v} has been subtracted")

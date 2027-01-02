@@ -1094,6 +1094,8 @@ def _warm(items, p, progress):
     for k, it in enumerate(items):
         progress(k, len(items), f"描線 run {it.run_id}")
         item_parts(sharp(it).map2d(), p, fs, it.run_id)
+    from ._leave import warm
+    warm(items)                                                          # 大的那一跳之前電壓先離開 0 的地方（v2.227.0）
     p = own_lines(items, p, fs)
     for it in items:
         m = sharp(it).map2d()
@@ -2059,7 +2061,7 @@ def ic_trace(fig, items, p):
     wrong_T = label_lines(parts) if many and xlab == "T (K)" else []        # 溫度可能標錯的（v2.206.0）
     calm0 = [t for t in told0 if t[0] != "⚠"]                                # 沒有問題的放後面：最上面留給主要的結果
     halfway = [t for i in full for t in (part_only(*groups[i], ss, bu, "差最多"), "" if p.get("tr_zero") else settled(*groups[i], lambda q: q[main], ss, bu)) if t]
-    head = wrong_T + halfway + OW.said(list(slow.values()), [q["run"] for i in slow for q in groups[i] if not q["out"]], "正負差多少") + [t for t in told0 if t[0] == "⚠"] + head
+    head = wrong_T + (two_places([groups[i] for i in full], p) if main == "v" else []) + halfway + OW.said(list(slow.values()), [q["run"] for i in slow for q in groups[i] if not q["out"]], "正負差多少") + [t for t in told0 if t[0] == "⚠"] + head
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit, JN.area_of(p))) + lines      # 放最上面，不空行：空行以下的段落會收起來
     lines += reading_line(parts, "v" if "v" in want else "d", fs, unit) + calm0
@@ -2152,6 +2154,8 @@ def ic_trace(fig, items, p):
     from .next_scan import fixed_field
     use = next((groups[i] for i in full if group_way(groups[i]) in mids), None)
     plan = SM.average_plan([m for q in parts for m in AV.members(q)], fs, unit, ss, bu)      # 第一個 Ic 看不到的地方：平均幾次（v2.206.0）
+    if any(t.startswith("⚠ 描線混了兩種") for t in head):
+        doubt = {**doubt, **{c[0]: PLACES for c in cards if c[0] in ("差最多", "η", "η 最大")}}
     return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, taken=by_hand(parts), advice=(fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else []) + plan,
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True, names=call,
                             move=lambda pid, yv: _moved(pid, yv * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
@@ -2294,6 +2298,28 @@ def dead_lines(parts, ss, bu, most=4):
                 say = "、".join(f"{q['B'][a] / ss:.3g} ~ {q['B'][b] / ss:.3g}".replace("-", "−") for a, b in mine[:3]) + (" …" if len(mine) > 3 else "")
                 out.append(("⚠ " if which == "odd" else "") + f"run {q['run']} {'I > 0' if q['side'] > 0 else 'I < 0'} 有 {sum(b - a + 1 for a, b in mine)} 個磁場沒有零電壓（{say} {bu}，電壓從 I = 0 就有）{tail}")
     return out[:most] + ([f"… 共 {len(out)} 邊有這種磁場"] if len(out) > most else [])
+
+
+PLACES = "有的磁場讀到電壓先離開 0 的地方、有的讀到大的那一跳，差會多報或少報。到「二極體效應 JDE」看，那裡每個磁場用同一種"
+
+
+def two_places(pairs, p):
+    """描線一條裡混了兩種地方（電壓先離開 0、大的那一跳）的 → 一行字（v2.227.0；_leave.mixed）。自己選了第二個 Ic、自己限了電流範圍的不說。"""
+    from . import _leave as LV
+    pairs = [g for g in pairs if g[0] is not None and g[1] is not None]
+    if not pairs or SM.which(p) == 2 or any(p.get(k) not in (None, "") for k in ("tr_lo", "tr_hi")):
+        return []
+    seen = {i: w for i, g in enumerate(pairs) for w in [LV.look(*g)] if w}
+    if not LV.mixed(pairs, seen):
+        return []
+    runs = "、".join(" / ".join(AV.who(q) for q in pairs[i]) for i in list(seen)[:3]) + (" …" if len(seen) > 3 else "")
+    return [f"⚠ 描線混了兩種 Ic（run {runs}）：大的那一跳之前電壓就先離開 0，有的磁場讀到那裡、有的讀到大的那一跳，正負差、最大值會多報或少報。到「二極體效應 JDE」看，那裡每個磁場用同一種"]
+
+
+def places_of(items, p):
+    """自己沒有描線結果的頁（正負對折、多筆 Ic(B)）用：two_places。"""
+    got = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in item_parts(m, I0.without(p), I0.unit_of(m), it.run_id)]
+    return two_places(match_pairs([q for q in got if q["side"] > 0], [q for q in got if q["side"] < 0]), p)
 
 
 def dead_of(items, p, ss, bu):

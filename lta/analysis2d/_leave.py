@@ -16,13 +16,18 @@ import numpy as np
 
 from . import _average as AV
 from ._common import _cached, _fingerprint
+from . import _reading as RE
 from ._common import halves as halves_of
 from ..core import evenout as EO
 from ..core import hues as HU
+from ..core.registry import sharp
 
 CELLS = 260              # 電流換到幾格
 TIMES = 5.0              # 雜訊的幾倍算離開 0
 SHARE = 0.25             # 至少幾成的磁場在大的那一跳之前就離開 0，才值得說
+KINDS = ["自動", "電壓第一次離開 0（最小的 Ic）", "大的那一跳", "照描線描到的"]
+SMALL = 0.15             # 大的那一跳之前的電壓不到跳完的這麼多，才算「先長出來一點點」
+RUN = 3                  # 至少幾個磁場一起看，才說描線讀的是不是真的跳
 NO, TURN, SAME, ONE = "看不出正負差", "過 0 換號", "正、負磁場同一邊", "只有一邊的磁場看得出來"
 
 
@@ -69,7 +74,7 @@ def curves(m, side):
 def warm(items):
     """在背景先算好（diode 的 compute）：一張圖幾百條，畫的時候才找會卡一下。"""
     for it in items:
-        m = it.map2d()
+        m = sharp(it).map2d()                                                # 平滑過的會晚離開 0：一律用原始的
         if getattr(m.z, "unit", "") == "V":
             for side in halves_of(m):
                 curves(m, side)
@@ -79,10 +84,10 @@ def _lines(q, B):
     """一邊的好幾趟 → [{第幾個磁場: (i, v, 大的那一跳)}…]。"""
     out, cell = [], 0.6 * float(np.median(np.abs(np.diff(np.sort(B)))))
     for m in AV.members(q):
-        b, rows = curves(m["it"].map2d(), m["side"])
+        b, rows = curves(sharp(m["it"]).map2d(), m["side"])
         near = np.abs(b[None, :] - B[:, None])
-        at = near.argmin(axis=1)
-        out.append({n: rows[r] for n, r in enumerate(at) if near[n, r] <= cell and rows[r] is not None})
+        at, off = near.argmin(axis=1), {float(x) for x in np.asarray(m["B"])[list(m.get("off_v", ()))]}      # 手動刪掉的：這一趟的這個磁場不算
+        out.append({n: rows[r] for n, r in enumerate(at) if near[n, r] <= cell and rows[r] is not None and not any(abs(b[r] - x) <= cell for x in off)})
     return out
 
 
@@ -104,6 +109,20 @@ def _rows(rows_, g, B, gap):
     return np.where(full & there.any(axis=0)[:, None], np.nansum(V, axis=0) / n, np.nan), np.where(some.any(axis=0), np.nansum(main, axis=0) / np.maximum(some.sum(axis=0), 1), np.nan)
 
 
+def _before(rows_, n_B):
+    """每個磁場：大的那一跳之前的電壓 ÷ 跳完的電壓（好幾趟取中位數）。小 = 之前只是先長出來一點點；大 = 之前就已經是正常電阻了，那一跳是別的地方（接點、電極）的。"""
+    out = np.full((len(rows_), n_B), np.nan)
+    for k, one in enumerate(rows_):
+        for n, (i, v, big) in one.items():
+            if np.isfinite(big):
+                a, b = v[(i > 0.95 * big) & (i < big)][-4:], v[(i > big) & (i < 1.06 * big)][:4]
+                if len(a) and len(b) and np.median(b) > 0:
+                    out[k, n] = np.median(a) / np.median(b)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(out, axis=0) if len(out) else np.full(n_B, np.nan)
+
+
 def _cross(g, left, main, level, near, usual):
     """每個磁場第一次連續超過 level 的電流；沒有 → 大的那一跳。"""
     got, far = {}, 3 * near
@@ -114,16 +133,28 @@ def _cross(g, left, main, level, near, usual):
         m = runs.shape[1]
         hit = runs & np.isfinite(y[:, :m]) & (g[:m] > 0.1 * usual)
         got[s] = main[s].copy()
-        for n in np.flatnonzero(hit.any(axis=1) & np.isfinite(main[s])):
-            j = int(hit[n].argmax())
-            x = g[j] if j == 0 or not y[n, j] > y[n, j - 1] else g[j - 1] + (level - y[n, j - 1]) / (y[n, j] - y[n, j - 1]) * (g[j] - g[j - 1])
-            got[s][n] = min(x, main[s][n])
+        def put(n, low=0.0):
+            at = np.flatnonzero(hit[n] & (g[:m] > low))
+            if not len(at):
+                return main[s][n]
+            j = int(at[0])
+            x = g[j] if j == 0 or not y[n, j] > y[n, j - 1] or y[n, j - 1] > level else g[j - 1] + (level - y[n, j - 1]) / (y[n, j] - y[n, j - 1]) * (g[j] - g[j - 1])
+            return min(x, main[s][n])
+        rows = np.flatnonzero(hit.any(axis=1) & np.isfinite(main[s]))
+        for n in rows:
+            got[s][n] = put(n)
+        one = got[s].copy()                                                  # 只有這一個磁場特別早、前後都不是：雜訊，從旁邊的六成以上再找
+        for n in rows:
+            near_ = np.r_[one[max(n - 2, 0):n], one[n + 1:n + 3]]
+            near_ = near_[np.isfinite(near_)]
+            if len(near_) >= 2 and one[n] < 0.6 * near_.min():
+                got[s][n] = put(n, 0.6 * float(np.median(near_)))
     return got
 
 
 def first(a, b):
     """一對正負（diode 的 parts）→ dict(B, p、n = 第一次離開 0 的 I⁺、|I⁻|, P、N = 大的那一跳, p2、n2 = 標準放寬兩倍, level, g, V, part = 幾成的磁場先離開 0)；看不了 → None。"""
-    if any(q["lock"] or m["it"].map2d().z.unit != "V" for q in (a, b) for m in AV.members(q)):
+    if any(q["lock"] or sharp(m["it"]).map2d().z.unit != "V" for q in (a, b) for m in AV.members(q)):
         return None
     B = a["B"]
     if len(B) < 15:
@@ -166,7 +197,7 @@ def first(a, b):
             still = {s: (g > 0.05 * usual) & (g[None] < np.maximum(0.8 * np.nan_to_num(at[s], nan=0.35 * usual), 0.28 * usual)[:, None]) for s in V}
         more = _cross(g, left, main, 2 * level, near, usual)
         part = max(float((at[s] < 0.88 * main[s]).mean()) for s in V)
-    return dict(B=B, p=at[1], n=at[-1], P=main[1], N=main[-1], p2=more[1], n2=more[-1], level=level, g=g, V=V, part=part, slope=slope)
+    return dict(B=B, p=at[1], n=at[-1], P=main[1], N=main[-1], p2=more[1], n2=more[-1], level=level, g=g, V=V, part=part, slope=slope, before={s: _before(rows, len(B)) for s, rows in each.items()})
 
 
 def halves(B, d):
@@ -184,7 +215,7 @@ def halves(B, d):
 
 def look(a, b):
     """一對 → first 的結果加上 half（結論）、safe（標準放寬兩倍也一樣嗎）、sym（和磁場翻過來的比、直接比，各差多少）。沒有先離開 0 的、看不了的 → None。"""
-    key = ("first", _fingerprint(a["B"], b["B"]), tuple((m["side"], _fingerprint(np.asarray(m["it"].map2d().z.values, float))) for q in (a, b) for m in AV.members(q)))
+    key = ("first", _fingerprint(a["B"], b["B"]), tuple((m["side"], tuple(sorted(m.get("off_v", ()))), _fingerprint(np.asarray(sharp(m["it"]).map2d().z.values, float))) for q in (a, b) for m in AV.members(q)))
     q = _cached(key, lambda: (first(a, b),), _KEPT, 60)[0]
     if q is None or q["part"] < SHARE:
         return None
@@ -195,6 +226,101 @@ def look(a, b):
     sym = tuple(float(np.sqrt(np.mean((q["p"] - y)[ok] ** 2))) for y in (turned, q["n"])) if ok.sum() > 5 else None
     safe = half is not None and twice is not None and half[2] == twice[2] and all(x * y > 0 for x, y in zip(half[0], twice[0]))
     return dict(q, half=half, safe=safe, sym=sym, size=float(np.nanmedian(np.r_[q["p"], q["n"]])), main=float(np.nanmedian(np.r_[q["P"], q["N"]])))
+
+
+def moves(q):
+    """先離開 0 的地方隨磁場變嗎：一直停在同一個電流的是接線、接觸（引線自己先轉成正常態），不是接面。"""
+    return q["half"] is not None and q["half"][2] in (TURN, SAME) or any(np.ptp(np.nanpercentile(y, [5, 95])) > 0.15 * np.nanmedian(y) for y in (q["p"], q["n"]))
+
+
+def _line(q, B, y):
+    """一邊的描線換成 y（每個磁場一個）→ 新的一份。手動刪掉的磁場還是空的，拖過的照你放的；兩種 Ic 的標記、每一趟各自的 ± 是舊的那條線的，拿掉。"""
+    ms = AV.members(q)
+    step = 0.6 * float(np.median(np.abs(np.diff(np.sort(B)))))
+    at = lambda key: [set(np.abs(m["B"][list(m[key])][:, None] - B[None]).argmin(axis=1).tolist()) if len(m[key]) else set() for m in ms]      # noqa: E731
+    gone, hand = set.intersection(*at("off_v")), set.union(*at("moved_v"))
+    y = np.interp(q["B"], B[np.argsort(B)], y[np.argsort(B)]) if len(q["B"]) != len(B) or np.abs(q["B"] - B).max() > step else np.array(y, float)
+    old = np.asarray(q["v"], float)
+    for j in hand - gone:
+        y[j] = old[j] if np.isfinite(old[j]) else y[j]
+    told = _known(dict(q, off_v=()))                                         # 沒掃到、沒有零電壓…的磁場：照描線說的
+    y[told] = old[told]
+    y[sorted(gone)] = np.nan
+    out = {k: w for k, w in q.items() if not k.startswith("offs_")}
+    half = 0.5 * float(np.median(np.diff(q["g"])))
+    return dict(out, v=y, other_v=np.full(len(y), np.nan), other_d=np.full(len(y), np.nan), two=np.zeros(len(y), bool), early=np.full(len(y), np.nan), more_v=np.zeros(len(y)), sure_v=np.full(len(y), max(half, RE.scatter(y))), traced=q)
+
+
+def _run(on):
+    """最長連續幾個。"""
+    best = now = 0
+    for x in on:
+        now = now + 1 if x else 0
+        best = max(best, now)
+    return best
+
+
+def _hops(q, side, rows, at):
+    """描線讀的那幾個磁場，電壓在那裡真的往上跳嗎：前面、後面各一段（大的那一跳的一成寬）畫直線，延伸到那裡差多少，和後面那一段爬了多少比。
+    斜率先變的：差的只有「超過雜訊才算」晚讀到的那一點點，是爬的兩到四成；真的跳一小步的七成以上。很多個磁場一起看（中位數）。"""
+    g, V, part = q["g"], q["V"][side], []
+    wide = 0.1 * float(np.nanmedian(np.r_[q["P"], q["N"]]))
+    for n, x in zip(rows, at):
+        y = V[n]
+        left, right = (g > x - 1.35 * wide) & (g < x - 0.35 * wide) & np.isfinite(y), (g > x + 0.12 * wide) & (g < x + 1.12 * wide) & np.isfinite(y)
+        if left.sum() < 6 or right.sum() < 6:
+            continue
+        after, before = np.polyfit(g[right] - x, y[right], 1), np.polyfit(g[left] - x, y[left], 1)
+        part.append((after[1] - before[1], (after[0] - before[0]) * wide))
+    if len(part) < RUN:
+        return True                                                          # 看不出來：不動描線
+    gap, rise = np.median(np.array(part), axis=0)
+    return bool(gap > 0.55 * max(rise, 0.0))
+
+
+def _known(w):
+    """描線說得出為什麼沒有 Ic 的磁場：自己刪掉的、電流沒掃到、從比 Ic 還大的電流開始掃、沒有零電壓。"""
+    out = np.isin(np.arange(len(w["v"])), list(w.get("off_v", ())))
+    for key in ("late", "beyond", "dead"):
+        if key in w:
+            out = out | np.asarray(w[key], bool)
+    return out
+
+
+def mixed(pairs, seen):
+    """描線在有的磁場（有的溫度）讀到「沒有跳、斜率先變」的地方，有的讀到大的那一跳（或整段描不到）嗎：那樣相減出來的正負差沒有意義。
+    真的先跳一小步的不算：那是另一種 Ic，描線自己分得開（_small.py）。讀到斜率先變的要連續一成的磁場以上（兩三個是讀錯）；讀到大的那一跳的連續兩個就算（只有那幾個讀錯，最大值也會多報五成）。"""
+    soft = high = lost = 0
+    for i, q in seen.items():
+        if not moves(q):
+            continue
+        for w, side, k, big in zip(pairs[i], (1, -1), ("p", "n"), ("P", "N")):
+            B, v = np.asarray(w["B"], float), np.asarray(w["v"], float)
+            near = np.abs(q["B"][None] - B[:, None]).argmin(axis=1)
+            first_, main = q[k][near], q[big][near]
+            two = first_ < 0.93 * main
+            low = two & (np.abs(v - first_) < np.abs(v - main)) & (np.abs(v - first_) < 0.15 * first_)      # 真的讀在那裡才算（上面還有接點自己的跳：描線讀的是第三個地方）
+            low &= q["before"][side][near] < SMALL                           # 之後就是正常電阻的：那裡就是 Ic，上面那一跳不是接面的
+            gone = ~np.isfinite(v) & np.isfinite(first_) & ~_known(w)
+            high, lost = max(high, _run(two & ~low & (np.abs(v - main) < 0.05 * main))), max(lost, _run(gone) / max(0.08 * len(v), 5))
+            if low.sum() >= RUN and not _hops(q, side, near[low], v[low]):
+                soft = max(soft, _run(low) / max(0.1 * len(v), 5))
+    return soft >= 1 and high >= 2 or lost >= 1
+
+
+def swapped(pair, q, kind):
+    """一對描線換成電壓第一次離開 0 的（KINDS[1]）或大的那一跳（KINDS[2]）；照描線的、看不了的 → 原本那一對。"""
+    if q is None or kind not in KINDS[1:3] or kind == KINDS[1] and not moves(q):
+        return pair
+    return tuple(_line(w, q["B"], q[k]) for w, k in zip(pair, ("p", "n") if kind == KINDS[1] else ("P", "N")))
+
+
+def buttons(seen, kind):
+    """大的那一跳之前電壓先離開 0 的才給：一鍵換成另一種。"""
+    if not any(moves(q) for q in seen.values()):
+        return []
+    to = KINDS[2] if kind == KINDS[1] else KINDS[1]
+    return [("改看大的那一跳" if to == KINDS[2] else "改看最小的 Ic（電壓第一次離開 0）", lambda app: app.set_params({"jde_ic": to}))]
 
 
 def words(seen, names, fours, cur):

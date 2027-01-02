@@ -362,17 +362,21 @@ def align_now(app):
     app.status("整條移了的先對齊再平均：各移了多少、哪幾張還是不能平均，寫在文字結果", "ok")
 
 
-def words(log, line_kind, cur, ss=1.0, bu=""):
-    """平均了哪幾張、± 變成多少；沒有平均的為什麼 → 一批一行（cur：電流 → 文字；ss、bu：磁場的單位）。"""
+def words(log, line_kind, cur, ss=1.0, bu="", other=None):
+    """平均了哪幾張、± 變成多少；沒有平均的為什麼 → 一批一行（cur：電流 → 文字；ss、bu：磁場的單位）。
+    other：{(電流方向, run): 怎麼找的}——JDE 頁換成另一種 Ic 的，± 是另外算的，描線那一份不能寫（v2.227.0）。"""
     out = []
     for q, bad in log:
         side = "I⁺" if q["side"] > 0 else "I⁻"
         s = (q.get("spread") or {}).get(line_kind) or next(iter((q.get("spread") or {}).values()), None)
-        if s:
+        how = (other or {}).get((q["side"], who(q)))
+        if how:
+            out.append(f"{side} run {who(q)} 平均：{how}")
+        elif s:
             big = "；大部分是每一張都一樣的誤差（電流一格的大小），再多掃幾張也不會變小，要把電流格子改細" if s["stay"] > 1.5 * s["rand"] / np.sqrt(s["n"]) else ""
             out.append(f"{side} run {who(q)} 平均：每個磁場的 ± 從 {cur(s['was'])} 變成 {cur(s['now'])}（同一個磁場、幾張之間隨機差 {cur(s['rand'])}，整條一起差 {cur(s['whole'])}）{big}")
         found = max((int(np.sum(m["pooled"])) for m in q.get("each", []) if "pooled" in m), default=0)
-        if found:                                                            # 很小的先跳那一步（`_pooled.py`，v2.213.0）
+        if found and not how:                                                # 很小的先跳那一步（`_pooled.py`，v2.213.0）
             out.append(f"  先跳的那一小步單獨一張看不到：有 {found} 個磁場是 {len(q['each'])} 張的電壓先平均才找到的（主要那一跳照舊各自找再平均）")
         out += [f"⚠ {side} run {r} 整條比 run {q['runs'][0]} {'大' if x > 0 else '小'} {100 * abs(x):.1f} %（溫度可能還沒穩）：是同一次量測，照樣平均，這個差算進 Ic、ΔI 的 ±" for r, x in q.get("drift") or []]
         if "runs" in q and washed(q["each"], line_kind if np.isfinite(q["each"][0][line_kind]).any() else "v"):

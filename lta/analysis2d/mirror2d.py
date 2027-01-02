@@ -188,9 +188,9 @@ def mirror2d(fig, items, p):
         note += [t for t in [strays(find, (Icp, Icn))] if t]
     else:
         from ._small import note as two_kinds
-        from .ic_trace import dead_of
+        from .ic_trace import dead_of, places_of
         note += two_kinds(find, p, ip.run_id if ip is in_ else None)
-        note += dead_of([ip] if ip is in_ else [ip, in_], p, v.s_scale or 1.0, v.s_label.partition("(")[2].rstrip(")"))      # 沒有超導的磁場（v2.207.0）
+        note += places_of([ip] if ip is in_ else [ip, in_], p) + dead_of([ip] if ip is in_ else [ip, in_], p, v.s_scale or 1.0, v.s_label.partition("(")[2].rstrip(")"))      # 沒有超導的磁場（v2.207.0）
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))
@@ -301,5 +301,8 @@ def mirror2d(fig, items, p):
     lines = [t for t in (halfway, *said) if t[:1] == "⚠"] + lines + [t for t in said if t[0] != "⚠"]
     actions += I0.buttons(zero, p, cs, cu, (ip.run_id, in_.run_id))
     doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else {c[0]: OW.MIXED for c in cards if c[0] in ("差最多", "η")} if slow else {c[0]: why0 or PART for c in cards if (why0 or halfway) and c[0] in ("差最多", "η", *(("在",) if halfway else ()))}
+    if any(t.startswith("⚠ 描線混了兩種") for t in lines):
+        from .ic_trace import PLACES
+        doubt = {**doubt, **{c[0]: PLACES for c in cards if c[0] in ("差最多", "η")}}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, actions=actions, export={"Ic": (head, tab)},
                   hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")
