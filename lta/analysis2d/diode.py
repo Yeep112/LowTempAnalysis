@@ -37,6 +37,7 @@ from . import _merge as MG
 from . import _reading as RE
 from . import _small as SM
 from . import _strict as X
+from . import _twoway as TW
 from . import _temps as TM
 from . import ic_trace as T
 
@@ -843,6 +844,11 @@ def size_words(lines_T, qs, names, fs):
     return [f"  大小：{names[0]} → {names[-1]} 跳點剩 {_n(100 * x, 2)} %（{len(a)} 個的中位數），Ic 最大剩 {_n(100 * y, 2)} %：{say}"]
 
 
+def where_T(pair):
+    """這一組是幾 K；沒寫 → None。"""
+    return next((q["it"].T for q in pair if q is not None and q["it"].T is not None), None)
+
+
 def four_sets(pairs, got, ok):
     """同一個溫度、閘極，往上掃一對、往下掃一對 → [(往上掃的第幾組, 往下掃的第幾組, _strict.compare 的結果)…]（v2.189.0）。"""
     out, used = [], set()
@@ -1083,6 +1089,8 @@ def _warm(items, p, progress):
       "不對稱從幾 K 開始出現、最大的磁場有沒有隨溫度移，一張看完。只畫量到的溫度，不內插；灰色 = 沒有量"),
     P("jde_jT", "加畫：跳點的磁場對溫度", False, aux=True, shared=True, tip="每個跳點在哪個磁場跳（▲ 變大、▼ 變小；紅 = I⁺、藍 = I⁻），同一個跳點用線接起來：直的往上 = 固定在同一個磁場，斜的 = 跟著溫度移。要選兩個溫度以上"),
     P("jde_strict", "加畫：四張的嚴格檢查", False, aux=True, shared=True, tip="往上掃的 I⁺ 減掉往下掃的 I⁻（磁場反過來），另外兩張也一樣。在 0 附近來回 = 不對稱都是磁場造成的；一直在 0 的上面（下面）= 有不隨磁場反號的部分。要有往上、往下掃各一對"),
+    P("jde_split", "加畫：往上、往下掃拆成兩部分", False, aux=True, shared=True, tip="同一個溫度往上掃、往下掃都有才行。不隨掃場方向變的（二極體效應在這裡）和跟著掃場方向換的（卡住的磁通）分開畫；"
+      "好幾個溫度就畫兩部分各多大、磁滯多寬對溫度。更上面那一跳（接面已經有電壓，不算 JDE）也照樣拆，寫在文字結果"),
     P("jde_norm", "加畫：ΔI ÷ 最大", False, aux=True, shared=True, tip="每個溫度的 ΔI 除以自己的最大值，疊在一起比形狀：重疊 = 整條一起變小；不重疊 = 只有某一段磁場變小。要選兩個溫度以上"),
     *[q for q in T.trace_params() if q.key not in ("tr_by",)],
 ], help="選兩張 2D：一張掃 0 → +I、一張掃 0 → −I（同一段磁場）。只畫描出來的點，I⁻ 不翻轉、保留負號：I⁺ 和 I⁻、ΔI = I⁺ − I⁻（超導範圍多寬）、"
@@ -1185,6 +1193,15 @@ def diode(fig, items, p):
     heat = many and xlab == "T (K)"
     hot, hopT = bool(p.get("jde_T")) and heat, bool(p.get("jde_jT")) and heat and any(got[i]["up"] or got[i]["down"] for i in ok)
     sure = bool(p.get("jde_strict")) and bool(fours)
+    two_way = []                                                             # 往上、往下掃都有的溫度：拆成兩部分（v2.229.0）
+    for i, j in TW.sets(pairs, ok):
+        r_ = TW.look(got[i], got[j])
+        if r_:
+            two_way.append((where_T(pairs[i]), "" if not many or names[i] in T.WAY.values() else names[i].rstrip(" ↑↓"), tuple("、".join(dict.fromkeys(str(AV.who(q)) for q in pairs[k])) for k in (i, j)), r_, TW.upper(pairs, got, i, j, pp, fs) if p.get("jde_split") else None))
+    apart_ = bool(p.get("jde_split")) and bool(two_way)
+    n_apart = 0 if not apart_ else 2 if len({r[0] for r in two_way if r[0] is not None}) > 1 else 1
+    if n_apart == 2:
+        two_way = sorted([r for r in two_way if r[0] is not None], key=lambda r: r[0])
     enough = heat and len({round(float(xs[i]), 4) for i in ok}) >= MAP_T
     chart = bool(p.get("jde_map")) and enough
     rest = iter(range(3, 10))                                                  # 加畫的一張一列，照這個順序往下排
@@ -1194,7 +1211,7 @@ def diode(fig, items, p):
         more, hot, chart = False, False, (chart or len(show) < len(ok)) and enough
     flat = bool(p.get("jde_2d")) and len(pairs) == 1 and not rowed and BM.ready(*pairs[0])
     low_on = bool(p.get("jde_leave")) and bool(leave_) and not rowed
-    n_more = more + norm + hot + chart + hopT + sure + far + 2 * flat + 2 * low_on
+    n_more = more + norm + hot + chart + hopT + sure + far + 2 * flat + 2 * low_on + n_apart
     fig._lta_rowed = rowed                                                   # 「看哪張」只用在疊在一起的（gui/pairbar.py）
     if rowed:
         from matplotlib.figure import Figure
@@ -1367,7 +1384,12 @@ def diode(fig, items, p):
         if spot_ is None:
             heat_rows = []
         else:
-            *_axes, heat_rows = TM.summary(fig, gs[len(show)], xs, got, ok, spot_, ss, fs, unit, bu)
+            *_axes, heat_rows = TM.summary(fig, gs[len(show)], xs, got, ok, spot_, ss, fs, unit, bu, {i: T.group_way(pairs[i]) for i in ok})
+    if apart_:
+        axs_ = [extra(sharex=ax)] if n_apart == 1 else [extra(), extra()]
+        TW.draw(axs_, two_way if n_apart == 2 else two_way[:1], ss, fs, unit, bu)
+        if n_apart == 1:
+            axs_[0].set_xlabel(v0.s_label)
     if low_on:                                                               # 電壓第一次離開 0 的地方（v2.226.0）
         axl = extra(sharex=ax)
         axn = extra(sharex=ax)
@@ -1531,6 +1553,7 @@ def diode(fig, items, p):
     elif again:
         lines = [AV.offer(again)] + lines
     checked = [t for i, j, r in fours for t in strict_lines(r, pairs[i], pairs[j], names[i].rstrip(" ↑↓") if heat else "", cur, ss, bu)]
+    checked = checked + (TW.words(two_way, cur, ss, bu, fs, unit) if two_way else [])
     odd, odd_ids = T.spikes([q for g in pairs for q in g], lambda q: (side_line(q, by), used(q, by)), call, ss, fs, bu, unit)
     lines = ([f"⚠ {'、'.join(tagged[i] for i in short_)}：沒有一個磁場 I⁺、I⁻ 兩邊都掃得到 Ic，沒有畫 ΔI、不對稱"] if short_ else []) + [t for g in pairs for t in [SM.uneven(*g)] if t] + _mixed(uneven, got, tagged, tell) + left_words(lone, alone, pairs, could) + LO.said(_no_line(items, parts, by)) + [f"⚠ {T.two_temps(*pairs[i])}：I⁺（run {AV.who(pairs[i][0])}）、I⁻（run {AV.who(pairs[i][1])}）標的溫度不一樣，I⁺ + I⁻ 裡面混了溫度造成的差。"
                                                           "標錯的話在清單按 F2 改成對的溫度" for i in mixed_T] + [w for t, s in zip(part, done) for w in (t, s) if w] + checked + odd + jump_head([got[i] for i in ok], [names[i] for i in ok], cur, ss, bu) + lines
@@ -1648,6 +1671,8 @@ def diode(fig, items, p):
     if lone:                                                                 # 沒有配成對的也存（I⁻ 保留負號）
         export["unpaired"] = (["run", "side", f"B ({bu})", f"Ic ({unasc})"],
                               [[AV.who(q), "I+" if q["side"] > 0 else "I-", b_ / ss, num(q["side"] * y_ / fs)] for q in lone for b_, y_ in zip(q["B"], side_line(q, by))])
+    if two_way:
+        export["two_way_split"], export["two_way_by_T"] = TW.table(two_way, ss, fs, bu, unasc)
     if fours:
         export["strict_check"] = (["up-sweep pair", "down-sweep pair", "difference", f"B ({bu})", f"difference ({unasc})"],
                                   [[runs[i], runs[j], w_, b_ / ss, num(d_ / fs)] for i, j, r in fours for w_, k_, D_ in (("I+ up - |I-| down (field reversed)", i, r["D"][0]), ("I+ down - |I-| up (field reversed)", j, r["D"][1])) for b_, d_ in zip(got[k_]["B"], D_)])
@@ -1668,7 +1693,10 @@ def diode(fig, items, p):
         export["jumps"] = (["set", "curve", f"B ({bu})", f"jump of the size ({unasc})", "run"], hop)
     gw = [q if g is t else measure(*t, by, None if z is None else z * ss) for q, g, t in zip(got, pairs, traced)]      # 方波的電流看大的那一跳：先離開 0 那裡只差幾 μV，切換看不清楚
     square = switch_best(gw, traced, ok, by)
-    advice = ([OW.AGAIN] if slow else []) + SM.average_plan([m for g in both_ for q_ in g if q_ is not None and "traced" not in q_ for m in AV.members(q_)], fs, unit, ss, bu) + rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur) + switch_words(square, got, pairs, names, ok, ss, bu, cur)
+    book_ = getattr(getattr(items[0], "book", None), "runs", None) or [it.info for it in items]
+    lack_ = TW.missing([it.info for it in items], book_) if any(verdict(got[i]) in ("field", "both", "mix") for i in ok) else []
+    back_ = [f"補反掃（掃場 notebook 的 BACK = 1，或把 B 的前後對調）：{'；'.join('、'.join(f'{t:g} K' for t, w in lack_ if w == w_) + f' 還缺{w_}的' for w_ in dict.fromkeys(w for _t, w in lack_))}。兩個方向都有，才分得出正負差是二極體效應還是卡住的磁通"] if lack_ else []
+    advice = ([OW.AGAIN] if slow else []) + back_ + SM.average_plan([m for g in both_ for q_ in g if q_ is not None and "traced" not in q_ for m in AV.members(q_)], fs, unit, ss, bu) + rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur) + switch_words(square, got, pairs, names, ok, ss, bu, cur)
     wave = switch_code(square, gw, traced, bu, unit)
     if any(verdict(got[i]) in ("field", "both", "mix") for i in ok):
         c = q["c"] / ss
@@ -1680,7 +1708,7 @@ def diode(fig, items, p):
         todo = [q[1] for q in CT.missing(seen_)]                              # 只看清單看得到的；自己勾的只在那個視窗裡（v2.213.0）
         if todo:
             advice.append(f"對照實驗（排除假的二極體效應）：清單裡看得到 {len(seen_)} 項，還沒看到的 {len(todo)} 項：{'、'.join(todo[:4])}{'…' if len(todo) > 4 else ''}。要排除什麼、怎麼做：按圖上方「對照實驗」")
-    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, taken=T.by_hand(parts), filled=MG.filled(parts), hide_aux=(("jde_eta", "jde_T", "jde_onestep") if rowed else () if lopsided else ("jde_onestep",)) + (() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if enough else ("jde_map",)) + (() if fours else ("jde_strict",)),
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, taken=T.by_hand(parts), filled=MG.filled(parts), hide_aux=(("jde_eta", "jde_T", "jde_onestep") if rowed else () if lopsided else ("jde_onestep",)) + (() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if enough else ("jde_map",)) + (() if fours else ("jde_strict",)) + (() if two_way else ("jde_split",)),
                   pick=dict(ax=ax, axes=axes_ + ([axe] if more else []), move_axes=moves, names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[(t, T.stay(f)) for t, f in I0.buttons(zero, p, fs, unit, runs0) + LV.buttons(leave_, pick_) + PA.button([w["rows"] for w in passes], [it.run_id for it in items])] + _pair_more(could) + ([("補上缺的另一邊", T.stay(T.add_missing))] if lone else [])
                   + [(t, T.stay(f)) for t, f in SM.buttons([m for g in both_ for q in g if q is not None and "traced" not in q for m in AV.members(q)], p)] + T.fix_actions([q for g in both_ for q in g if q is not None], odd_ids) + [(T.TURNS, T.open_turns), ("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + ([("移了的對齊再平均", T.stay(AV.align_now))] if AV.moved_only(meant) else []) + [("看描得對不對", lambda app: app.features.select(T.NAME)), ("對照實驗", open_controls)] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)])

@@ -120,7 +120,7 @@ def draw(fig, gs, show, got, pairs, names, say, by, dots, clickable, shade, arro
     return axes
 
 
-def summary(fig, cell, xs, got, ok, at, ss, fs, unit, bu):
+def summary(fig, cell, xs, got, ok, at, ss, fs, unit, bu, ways=None):
     """最下面：η（固定兩個磁場）對溫度、ΔI 最大對溫度 → (左, 右, [(T, η, ±, η, ±)…])。"""
     from .diode import widest
     sub = cell.subgridspec(1, 2, width_ratios=[1.75, 1.0], wspace=GAP)
@@ -129,16 +129,24 @@ def summary(fig, cell, xs, got, ok, at, ss, fs, unit, bu):
     rows = []
     left.axhline(0, color="0.6", lw=0.9, gid="nohover")
     say = lambda b: f"{float(f'{b / ss:.3g}'):g}".replace("-", "−")      # noqa: E731
+    way = np.array([(ways or {}).get(i, 0) for i in ok])                     # 往上掃、往下掃都有：各連各的，不要在同一個溫度上下來回（v2.229.0）
+    two = len(set(way)) > 1
     for k, (b, mk, face) in enumerate(zip(at, "os", (HU.ODD, "white"))):
         y = np.array([read(got[i], b) for i in ok])
         rows.append(y)
-        on = np.isfinite(y[:, 0])
-        left.errorbar(t[on], 100 * y[on, 0], yerr=200 * y[on, 1], fmt=mk + ("-" if not k else "--"), color=HU.ODD, mfc=face, ms=5, lw=1.2, elinewidth=1.0, capsize=3, label=f"{say(b)} {bu}")
+        for w in sorted(set(way), reverse=True):
+            on = np.isfinite(y[:, 0]) & (way == w)
+            left.errorbar(t[on], 100 * y[on, 0], yerr=200 * y[on, 1], fmt=mk + ("-" if not k else "--"), color=HU.BACK if two and w < 0 else HU.ODD, mfc=face, ms=5, lw=1.2, elinewidth=1.0, capsize=3,
+                          label=f"{say(b)} {bu}" + ({1: " ↑", -1: " ↓"}.get(int(w), "") if two else ""))
     left.set_ylabel("η (%)")
     left.set_title("η 對溫度（碰到 0 = 看不出來）", fontsize=9.5, loc="left")      # 誤差線畫兩倍誤差，文字結果有寫
     left.legend(fontsize=7.5)
     w = np.array([widest(got[i]) for i in ok]) / fs
-    right.errorbar(t, w[:, 1], yerr=w[:, 2], fmt="o-", color=HU.DELTA, ms=5, lw=1.2, elinewidth=1.0, capsize=3, label="_nolegend_")
+    for v in sorted(set(way), reverse=True):
+        on = way == v
+        right.errorbar(t[on], w[on, 1], yerr=w[on, 2], fmt="o-" if v >= 0 or not two else "o--", color=HU.DELTA, mfc=HU.DELTA if v >= 0 or not two else "white", ms=5, lw=1.2, elinewidth=1.0, capsize=3, label={1: "↑", -1: "↓"}.get(int(v), "_nolegend_") if two else "_nolegend_")
+    if two:
+        right.legend(fontsize=7.5)
     right.set_ylim(0, 1.2 * float(np.nanmax(w[:, 1] + w[:, 2])))
     right.set_ylabel(f"ΔI 最大 ({unit})" if unit else "ΔI 最大")
     right.set_title("ΔI 最大對溫度", fontsize=9.5, loc="left")

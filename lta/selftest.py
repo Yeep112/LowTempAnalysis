@@ -8139,7 +8139,7 @@ def check_jumps_v2187():
     a.func(fig, its, dict(defaults_for(a, its), jde_jump=False))
     assert not fig.axes[1].patches and "I⁺ 的跳點" not in [t.get_text() for t in fig.axes[1].get_legend().get_texts()], "關得掉"
     r = a.func(Figure(figsize=(8, 8)), maps([]), defaults_for(a, its))
-    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_onestep", "jde_norm", "jde_T", "jde_jT", "jde_map", "jde_strict"), r.text
+    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_onestep", "jde_norm", "jde_T", "jde_jT", "jde_map", "jde_strict", "jde_split"), r.text
     # 清單的「偏移」：正負本來就差一點、又有跳點的一對，也要算得出中心，差多少寫進誤差（以前只寫「只有 I⁺」）
     from .analysis2d import field_shift as FS
     two = maps(hops)                                                        # 上面種的跳點加起來不是 0：I⁺ 整條比 I⁻ 大 30 µA 左右
@@ -8156,7 +8156,7 @@ def check_jumps_v2187():
     raw = [x[3] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]] if "dI = " in r.export["dI_vs_B"][0][3] else [x[4] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]]
     want = np.array([np.nan if v == "" else v for v in raw], float)
     have = np.array([np.nan if x[1] == "" else x[1] for x in rows], float)
-    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_onestep", "jde_map", "jde_strict"), r.hide_aux
+    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_onestep", "jde_map", "jde_strict", "jde_split"), r.hide_aux
     return f"沒有跳點的 240 條只有 {wrong} 條誤判；種進去的 240 個漏 {miss} 個；對稱 {says['same'].count('same')}/150、亂跳說成對稱 {says['apart'].count('same')}/150；ΔI 高的那一段對"
 
 
@@ -13518,6 +13518,83 @@ def _passes_v2228(n, T=1.7, f=1.0, base=0, drift=None, jit=0.012, nB=61, uneven=
             it.info = run(r, 62 * (k + base), 60, "+-"[j], rows=nB, T=T, B=(-9, 9), up=up, step=18 / (nB - 1), n=F.shape[1], I=3e-4)
             out.append((it, true))
     return out
+
+
+def _updown_v2229(T=1.5, diode=0.0, flux=0.0, lag=0.0, base=0, n=2, size=1.2e-4, high=0.0, ups=(True, False), jit=0.008, nB=81):
+    """同一個溫度往上掃、往下掃各 n 趟，+I、−I 輪流。diode：不隨方向變、過 0 換號的正負差（A）；flux：跟著掃場方向換的；lag：往上掃比往下掃往右移（mT）；
+    high：更上面還有一跳（A）、它自己的正負差只有跟著方向換的。→ ([it…], 真的兩部分的均方根)。"""
+    run, out, r = _round_runs(), [], base
+    odd, even = (lambda b: -np.tanh(b / 1.5) * np.exp(-np.abs(b) / 9)), (lambda b: np.exp(-(b / 5) ** 2))      # noqa: E731
+    for up in ups:
+        w = 1 if up else -1
+        for k in range(n):
+            for j, s in enumerate((1, -1)):
+                r += 1
+                rng = np.random.default_rng(31 * r + 7)
+                B = np.linspace(-10, 10, nB)[::w]
+                b = B - w * lag / 2
+                true = size * (1 + 0.25 * np.exp(-(b / 2.5) ** 2)) + 0.5 * s * (diode * odd(b) + flux * w * even(b))
+                c, I = true * (1 + rng.normal(0, jit, nB)), np.linspace(0, 4e-4, 201)
+                V = np.where(I > c[:, None], 6e-4 + 6 * (I - c[:, None]), 0) + rng.normal(0, 4e-7, (nB, 201))
+                if high:
+                    V = V + np.where(I > (high * (1 + 0.004 * s * w * even(b)))[:, None], 5e-3, 0)
+                it = _Run(r, T, m=_grid(1e-3 * B, s * I, s * V, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage_K2", "V"), "current_bias"))
+                it.info = run(r, 62 * (r + base), 60, "+-"[j], rows=nB, T=T, B=(-10, 10), up=up, step=20 / (nB - 1), n=201, I=4e-4)
+                out.append(it)
+    b = np.linspace(-10, 10, nB)
+    return out, [float(np.sqrt(np.mean(q ** 2))) for q in (diode * odd(b), flux * even(b))]
+
+
+def check_twoway_v2229():
+    """v2.229.0（使用者 2027-01-02 同意的 1～5）：往上掃、往下掃拆成「不隨掃場方向變的」和「跟著掃場方向換的」——已知答案：兩部分各多大、磁滯多少；
+    只有磁通卡住的、什麼都沒有的不能說有二極體效應；對溫度；更上面那一跳；缺反掃的說得出來；只有一個方向就不寫。"""
+    from .analysis2d import _twoway as TW, diode as D
+    B, flat = np.linspace(-15, 15, 121), np.full(121, 2.8e-6)
+
+    def made(way, seed, diode=0.0, flux=0.0, lag=0.0, zero=0.0, noise=1.5e-6):
+        rng, b = np.random.default_rng(seed), B - way * lag / 2
+        base, d = 5e-4 * (1 + .25 * np.exp(-(b / 3) ** 2)), diode * -np.tanh(b / 2) * np.exp(-np.abs(b) / 12) + flux * way * np.exp(-(b / 6) ** 2) + zero
+        p, n = base + d / 2 + rng.normal(0, noise, 121), base - d / 2 + rng.normal(0, noise, 121)
+        return {k: v[::way] for k, v in dict(B=B, p=p, n=n, dc=p - n, de=flat).items()}
+    size = lambda f: float(np.sqrt(np.mean(f ** 2)))      # noqa: E731
+    odd, even = size(np.tanh(B / 2) * np.exp(-np.abs(B) / 12)), size(np.exp(-(B / 6) ** 2))
+    wrong = 0
+    for kw, want in ((dict(), "none"), (dict(lag=.8), "none"), (dict(noise=6e-6), "none"), (dict(diode=2e-5), "diode"), (dict(diode=2e-5, lag=.8), "diode"), (dict(zero=1e-5), "diode"), (dict(flux=2e-5), "flux"),
+                     (dict(diode=2e-5, flux=1e-5), "both"), (dict(diode=4e-5, flux=2e-5, lag=-.6), "both")):
+        for k in range(20):
+            r = TW.look(made(1, k, **kw), made(-1, 500 + k, **kw))
+            wrong += TW.verdict(r) != want
+            s, h = (1e6 * r["parts"][q]["amp"] for q in ("S", "H"))
+            if "noise" not in kw:
+                assert abs(s - 1e6 * (kw.get("diode", 0) * odd + kw.get("zero", 0))) < 1.2 and abs(h - 1e6 * kw.get("flux", 0) * even) < 1.2, (kw, s, h)
+            if kw.get("lag"):
+                assert abs(r["lag"] - kw["lag"]) < 0.25, (kw, r["lag"])
+            elif "noise" not in kw:
+                assert not np.isfinite(r["lag"]) or abs(r["lag"]) < 0.1, ("沒有移的不能說移了", kw, r["lag"])
+    assert wrong <= 3, f"180 次說錯 {wrong} 次"
+    # 從 2D 一路走到結果：大小、磁滯、更上面那一跳
+    its, (s_, h_) = _updown_v2229(diode=1.2e-5, flux=5e-6, lag=0.6, high=2.6e-4)
+    r = _run_page(D.NAME, its, size=(12, 14), jde_split=True)
+    row = next(x for x in r.export["two_way_by_T"][1])
+    assert abs(row[2] - 1e6 * s_) < 0.6 and abs(row[4] - 1e6 * h_) < 0.6 and abs(row[6] - 0.6) < 0.15, (row, s_, h_)
+    assert "兩種都有，大部分不隨掃場方向變" in r.text and re.search(r"更上面那一跳（2[56]\d", r.text) and "不算 JDE" in r.text, r.text[:900]
+    assert sum("拆成兩部分" in a.get_title() for a in r.fig_.axes) == 1
+    flux = _run_page(D.NAME, _updown_v2229(flux=1e-5)[0])
+    assert "是卡住的磁通，不是二極體效應" in flux.text and "jde_split" not in flux.hide_aux and not any("拆成兩部分" in a.get_title() for a in flux.fig_.axes), "沒有勾就只寫字、不多畫"
+    assert "兩個方向都看不出正負差" in _run_page(D.NAME, _updown_v2229()[0]).text
+    one = _run_page(D.NAME, _updown_v2229(diode=1.2e-5, ups=(True,))[0])
+    assert "拆成兩部分" not in one.text and "jde_split" in one.hide_aux and any("1.5 K 還缺往下掃的" in str(a) for a in one.advice), one.advice
+    # 三個溫度：對溫度畫兩張；每個溫度都對
+    many, true = [], []
+    for k, (T_, d, f, lag) in enumerate(((1.2, 1.6e-5, 6e-6, .9), (1.6, 1e-5, 3e-6, .6), (2.0, 5e-6, 1e-6, .3))):
+        q, t = _updown_v2229(T=T_, diode=d, flux=f, lag=lag, base=20 * k, size=1.2e-4 * (1 - .12 * k))
+        many += q
+        true.append((T_, *t, lag))
+    r = _run_page(D.NAME, many, size=(12, 16), jde_split=True)
+    for row, (T_, s_, h_, lag) in zip(r.export["two_way_by_T"][1], true):
+        assert row[0] == T_ and abs(row[2] - 1e6 * s_) < 0.6 and abs(row[4] - 1e6 * h_) < 0.6 and abs(row[6] - lag) < 0.15, (row, T_, s_, h_, lag)
+    assert sum("對溫度（誤差線" in a.get_title() or "多移多少" in a.get_title() for a in r.fig_.axes) == 2
+    return f"九種樣品 180 次只說錯 {wrong} 次，大小差不到 1.2 μA；2D 一路走完：兩部分差不到 0.6 μA、磁滯差不到 0.15 mT；三個溫度都對"
 
 
 def check_mean_v2228():
@@ -23290,6 +23367,86 @@ def _gui_one_size(app, root, pump, d):
         assert np.allclose(ST.box_inches({}, fig, whole=True), (8, 5)) and max(ST.box_inches({}, fig)) <= 13.01
 
 
+def run_gui_updown(rep, timeout=60):
+    """往上掃、往下掃（v2.229.0）：溫度那一列標得出哪個溫度只有一個方向；按「加畫」真的多兩張圖、字不互相蓋住；缺反掃的寫在量測建議。另外開一個小視窗。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過往上、往下掃的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        from .analysis2d import diode as D
+        from .gui import guide as GU, panels as PN, theme as T
+        from .gui.app import App, prepare
+        gc.collect()
+        d = TMP.mkdtemp("lta_updown_")
+        spec = [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])]
+
+        def more(add, rng):
+            ids = []
+            for k, (T_, ups) in enumerate(((1.3, (True, False)), (1.9, (True, False)), (2.5, (True,)))):
+                for it in _updown_v2229(T=T_, diode=1.2e-5 - 3e-6 * k, flux=4e-6, lag=0.5, base=20 * k, n=1, size=1.2e-4 * (1 - 0.1 * k), nB=61, ups=ups)[0]:
+                    m = it.m
+                    ids.append(add("IV vs By", f"IV_I+_1, V+_2, V-_3, I-_4, T_{T_}K, By, I_0_I{'+' if m.fast.values[0, -1] > 0 else '-'}, from {'-11' if m.slow.values[0, 0] < 0 else '11'}mT", spec,
+                                   ["y_field", "appl_current", "meas_voltage_K2"], np.column_stack([m.slow.values.ravel(), m.fast.values.ravel(), m.z.values.ravel()])))
+            return {"ud": ids}
+        path = os.path.join(d, "X001_ud.db")
+        ids = make_db(path, extra=more)["ud"]
+        prepare(root)
+        root.geometry(f"{min(T.px(1500), root.winfo_screenwidth() - 40)}x{min(T.px(950), root.winfo_screenheight() - 80)}+20+20")
+        root.deiconify()
+        said, app = [], None
+        root.report_callback_exception = lambda *e: said.append("".join(traceback.format_exception(*e))[-900:])
+
+        def pump(until, what, extra=30):
+            t0 = time.time()
+            while not until():
+                if time.time() - t0 > timeout:
+                    raise AssertionError(f"等不到：{what}")
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            for _ in range(extra):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+        try:
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            app.select_run_ids(ids)
+            pump(lambda: app.result is not None, "選資料")
+            GU.goto_feature(app, D.NAME)
+            pump(lambda: app.result is not None and "拆成兩部分" in str(app.result.text), "JDE 拆成兩部分")
+            chips = [w._o["text"] for w in app._pair_chips.values() if str(w._o["text"]).startswith("✓")]
+            assert [(" ↑" in t or " ↓" in t) for t in chips] == [False, False, True], ("只有一個方向的才標", chips)
+            n = len(app.fig.axes)
+            app.set_params({"jde_split": True})
+            pump(lambda: len(app.fig.axes) == n + 2, "加畫兩張")
+            gui_settle(app, root)
+            assert PN.on_top(app.fig) == 0 and not narrow_problems(app, 0.18), narrow_problems(app, 0.18)
+            assert app.result.text.count("磁滯：") == 2 and any("2.5 K 還缺往下掃的" in str(t) for t in app.result.advice), app.result.advice
+            app.undo()
+            pump(lambda: len(app.fig.axes) == n, "復原")
+            assert not said, said[0]
+            return f"{chips}；加畫多兩張、不互相蓋住；復原得回來"
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+    rep.check("往上掃、往下掃：缺哪個方向標得出來、加畫兩部分（v2.229.0，另外開一個視窗）", go)
+
+
 def run_gui_sets(rep, timeout=60):
     """清單左邊的括號（v2.224.0，使用者 2027-01-01「標註一下哪些是同時做的一筆量測…有時量測也會隔日」）：和右邊的列對得上、點一下整次選、再點只留一趟、只看一天時找得回別天的；
     JDE 頁同一次量測自動平均、排法換得過去；開始的時間晚一點才寫進資料庫的，日期會補上。另外開一個小視窗。"""
@@ -30927,6 +31084,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("JDE：電壓第一次離開 0 的地方，往上掃、往下掃一起比（已知答案；v2.226.0）", check_leave_v2226)
     rep.check("先跳一小步的樣品：正、負兩邊用同一種 Ic（v2.226.0）", check_small_kept_v2226)
     rep.check("JDE：每個磁場、每個溫度用同一種 Ic（已知答案；v2.227.0）", check_one_kind_v2227)
+    rep.check("JDE：往上掃、往下掃拆成兩部分，對溫度（已知答案；v2.229.0）", check_twoway_v2229)
     rep.check("掃場 2D 的 notebook：自己反過來掃（V19；已知答案；v2.228.0）", check_scan_back_v2228)
     rep.check("同一個溫度重掃的好幾趟合成一筆，每個 2D 功能都能用（已知答案；v2.228.0）", check_mean_v2228)
     rep.check("同一次量測每一趟的細節（v2.226.0）", check_passes_v2226)
@@ -31057,6 +31215,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
         run_gui_parts(rep)
         run_gui_days(rep)
         run_gui_sets(rep)
+        run_gui_updown(rep)
         run_gui_measure(rep)
         run_gui_looks(rep)
         rep.check("JDE 量測進度的視窗：按鈕、捲動、150 %（v2.224.0）", check_jdeplan_ui_v2224)      # 會套用軟體的外觀：放在單獨開的量測控制台後面，不影響它

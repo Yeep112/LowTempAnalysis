@@ -221,7 +221,7 @@ def _refresh(app):
         app._pair_sig = None
         return
     cur, way = view(app) if views else None, arranged(app) if views else ""
-    sig = (a.name, tuple(got), tuple(miss), cur, way, T.CARD, T.PX, T.ACCENTS["2D"]["main"])
+    sig = (a.name, tuple(got), tuple(miss), cur, way, len(app.all_runs), T.CARD, T.PX, T.ACCENTS["2D"]["main"])
     if sig != app._pair_sig:
         app._pair_sig = sig
         _fill(app, bar, got, views if way != "rows" else (), cur, miss, way)
@@ -254,7 +254,11 @@ def _fill(app, bar, got, views, cur, miss=(), way=""):
         Tooltip(lab, tip)
     if len(got) + len(miss) > 1:
         head(bar.rows[0], "溫度", "一個溫度 = 正、負電流兩張（軟體自己配：同一組接點、同一段磁場）。點一下疊上去，再點一下拿掉")
+        from ..analysis2d import _twoway as TW
+        lack = TW.missing([i for i in app.all_runs if any(i.run_id in ids for _t, ids, _s in got)], app.all_runs) if views or way else []      # 只有一個掃場方向的溫度（v2.229.0）
         for temp, ids, state in got:
+            back = next((w for t, w in lack if near_T(t, temp)), None)
+            arrow, tell = ("", "") if back is None else (" ↑" if back == "往下掃" else " ↓", f"\n只有{'往上' if back == '往下掃' else '往下'}掃（↑＝磁場往上、↓＝往下）：還缺{back}的，才分得出是不是卡住的磁通")
             runs, half_ = "/".join(map(str, ids)) if len(ids) < 4 else f"{ids[0]}–{ids[-1]}（{len(ids)} 筆）", one_side(app, ids)
             want = "只選了其中幾筆，點一下整次都選" if len(ids) > 2 else "只選了一張，點一下補上另一張"
             both_T = sorted({i.T_K for i in app._selected_infos() if i.run_id in ids and i.T_K is not None})
@@ -267,8 +271,8 @@ def _fill(app, bar, got, views, cur, miss=(), way=""):
                                                    f"{temp:.3g} K 選的 run {'、'.join(map(str, ids))} 只有 {half_}：只畫在 Ic 那張圖，要同一個溫度的 {'I⁻' if half_ == 'I⁺' else 'I⁺'} 才有 ΔI。\n點一下拿掉",
                                                    lambda t=temp, i=ids: toggle(app, t, i, "on"), half=True)
                 continue
-            app._pair_chips[ids] = _chip(bar.rows[0], f"{'✓' if state == 'on' else '＋'} {temp:.3g} K　{runs}", state == "on",
-                                         f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else want if state else "點一下疊上去"),
+            app._pair_chips[ids] = _chip(bar.rows[0], f"{'✓' if state == 'on' else '＋'} {temp:.3g} K{arrow}　{runs}", state == "on",
+                                         f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else want if state else "點一下疊上去") + tell,
                                          lambda t=temp, i=ids, s=state: toggle(app, t, i, s), half=state == "half")
         for temp, run, side, busy in miss:                                   # 灰的：點了不會疊，只說缺哪一張
             if busy is None and any(near_T(temp, t) for t, _i, _s in got):    # 上面已經有這個溫度（選了的那一張）
