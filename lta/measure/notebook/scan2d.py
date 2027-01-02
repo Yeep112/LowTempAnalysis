@@ -1,4 +1,4 @@
-"""掃場 2D（磁場 × 電流 → 電壓）的一格版 notebook，「以下不用改」的那一段（v2.225.0）。
+"""掃場 2D（磁場 × 電流 → 電壓）的一格版 notebook，「以下不用改」的那一段（v2.225.0 起；V18 = v2.226.0）。
 
 正本在這裡；上面的設定在 scan2d_nb.py，存 notebook 的時候接在一起。那一格最後一行是 scan_start()；這個檔案自己 import 只有定義、不會動。
 做法（每一條都是為了量得準、又不要太久）：
@@ -6,16 +6,17 @@
   · 先掃一條 200 點的 IV，把每一個一下子跳上去的地方找出來；I_c 附近用六成的點量細，別的 peak 各多量一段，各自跟著磁場移動。
   · I_c 跑出細量的範圍：移過去、這一條重掃。一直找不到 I_c：換成快的粗掃，看到了再改細。
   · 量完把每個溫度的 I⁺ + I⁻ 疊在一起（COMPARE；讀同一個 database 裡同一組接點的，每個溫度用同一種找法）。兩邊不是同一種跳的磁場畫空心。
+  · 大的那一跳下面也量細（LOW）：電壓第一次離開 0 的地方（照定義最小的 I_c）另外判斷正負差，往上掃、往下掃放在同一張比（scan_first；和軟體 analysis2d/_leave.py 同一套）。
   · 走幾趟自己決定：溫度飄了、每次跳的地方不一樣、正負差還不夠確定 → 再加一趟。
 磁場沒有到、停止、出錯，電流都回到 0。在 qcodes 0.38.1（Python 3.9）用假儀器試過；要改先在那個環境重跑，VERSION 加一號。
 """
 # flake8: noqa
 from __future__ import annotations
 
-VERSION = "V14"
+VERSION = "V18"
 
 # 〔存 notebook 的時候拿掉這一段：最上面的設定，寫在這裡只是讓這個檔案讀得懂〕
-DO = T_K = I_MAX = I_LIMIT = V_LIMIT = B = B_FROM = WAY = POINTS = FINE = PEAKS = PASSES = COMPARE = REPEAT = FAST = TEMP = T_TOL = SRC = VOLT = FIELD = WAIT = REST = B_WAIT = None
+DO = T_K = I_MAX = I_LIMIT = V_LIMIT = B = B_FROM = WAY = POINTS = FINE = LOW = PEAKS = PASSES = COMPARE = REPEAT = FAST = TEMP = T_TOL = SRC = VOLT = FIELD = WAIT = REST = B_WAIT = None
 CONTACTS = NOTE = ""
 # 〔到這裡〕
 import os
@@ -117,6 +118,9 @@ def scan_grid(fine, others=()):
     rest = max(int(round(0.4 * POINTS)), 14)
     low = max(int(round(rest * 0.5)), 7) if hi < I_MAX else rest
     parts = [lo * (np.arange(low) / low) ** 1.7, np.linspace(lo, hi, POINTS - rest, endpoint=hi >= I_MAX)]
+    if LOW and auto_:                                                    # 大的那一跳下面：0.3 倍的 I_c 以上平均分（I_c 大概在這一段的中間）
+        a = min(0.15 * (lo + hi), 0.9 * lo)
+        parts[0] = np.concatenate([a * np.arange(4) / 4, np.linspace(a, lo, low - 4 + scan_under(), endpoint=False)])
     if hi >= I_MAX:
         return np.concatenate(parts)
     zones, at = [], hi                                                   # 上面：粗、細（一個 peak）、粗、細…
@@ -134,6 +138,11 @@ def scan_grid(fine, others=()):
         n = each if z[2] else max(int(round(spare * (z[1] - z[0]) / bare)), 2)
         parts.append(np.linspace(z[0], z[1], n, endpoint=False))
     return np.concatenate(parts + [[I_MAX]])
+
+
+def scan_under():
+    """大的那一跳下面多量幾點。"""
+    return int(round(0.4 * POINTS)) if LOW and auto_ else 0
 
 
 def scan_extra(n):
@@ -498,6 +507,9 @@ def scan_draw(lines, runs):
 def scan_read(run):
     """讀一筆存好的掃場 2D → {"+": {磁場 mT: (I_c, 跳上去多高, 沒有看到 I_c 又還是 0 的掃到多少, 上面跳得最大的那一個在哪裡)}, "-": …}, 磁場往上走嗎；不是掃場的、不到 15 個磁場的 → None。
     一路從 -I 掃過 0 到 +I 的也不要：先到的那一邊是退回的電流，和另一邊不能直接比。"""
+    if run in memo_:
+        return memo_[run]
+    memo_[run] = None
     data = load_by_id(run)
     names = [p.name for p in data.get_parameters()]
     volt = next((n for n in [VOLT[0].full_name] + [n for n in names if "volt" in n.lower() and "AC" not in n] if n in names), None)
@@ -516,20 +528,24 @@ def scan_read(run):
         return None
     o = np.argsort(b, kind="stable")
     out, w = {"+": {}, "-": {}}, "+" if i.max() > -i.min() else "-"
+    raw_[run] = {}
     for x, k in zip(every, np.split(o, np.flatnonzero(np.diff(b[o])) + 1)):
         if len(k) < 20:
             continue
         k = k[np.argsort(np.abs(i[k]), kind="stable")]
         ic = scan_ic(i[k], v[k])
+        raw_[run][float(x)] = (np.abs(i[k]), (v[k] - np.median(v[k][:3])) * (1 if w == "+" else -1), ic)
         j = int(np.searchsorted(np.abs(i[k]), ic)) if np.isfinite(ic) else 0
         out[w][float(x)] = (ic, abs(float(np.median(v[k][j:j + 3]) - np.median(v[k][max(j - 3, 0):j]))) if 0 < j < len(k) else np.nan, abs(float(np.median(v[k][-3:]) - np.median(v[k][:3]))), float(np.abs(i[k]).max()), (scan_peaks(i[k], v[k], ic, 1) + [np.nan])[0] if np.isfinite(ic) else np.nan)
     high = [q[1] for q in out[w].values() if np.isfinite(q[1])]
     for x, (ic, h, end, far, two) in out[w].items():                              # 掃到最大電流還沒有跳：真正的 I_c 更大
         out[w][x] = (ic, h, far if not np.isfinite(ic) and high and end < 0.2 * float(np.median(high)) else np.nan, two)
-    return out, bool(first[-1] > first[0])
+    raw_[run] = (w, raw_[run])
+    memo_[run] = out, bool(first[-1] > first[0])
+    return memo_[run]
 
 
-def scan_sets(want):
+def scan_sets(want, only=None, way=None):
     """每個溫度要用哪幾筆（want = COMPARE 的寫法）→ {K: ([run…], [scan_read 的結果…])}。"""
     rows = scan_rows()[1]
     if want != "auto":
@@ -542,14 +558,20 @@ def scan_sets(want):
         rows = [(r, n) for r, n in rows if re.findall(r"[IV][+-]_\w+", n) == pins and f"B{scan_axis}" in n]
     out = {}
     for T in sorted({scan_kelvin(n) for _r, n in rows} - {None}):
-        took, data, up, looked = [], [], None, 0
+        if only is not None and T != only:
+            continue
+        took, data, up, looked = [], [], way, 0                          # only、way：只看這個溫度、這個掃場方向（True = 往上）
         for run, _n in [q for q in rows if scan_kelvin(q[1]) == T][::-1]:    # 從最新的往回找
             full = {w for d in data for w in "+-" if d[w]} == {"+", "-"}
-            if want == "auto" and (looked >= 12 or full and took[-1] - run > 2):
+            if want == "auto" and (looked >= (12 if way is None else 30) or full and took[-1] - run > 2):
                 break
             looked += 1
             print(f"\r讀 {T:g} K 的 run {run} …          ", end="", flush=True)
-            one = scan_read(run)
+            try:
+                one = scan_read(run)
+            except Exception as e:                                       # 一筆讀不了：跳過，其他照看
+                one = None
+                print(f"\rrun {run} 讀不了（{type(e).__name__}：{e}，第 {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else e.__traceback__.tb_lineno} 行），先跳過          ")
             if one is None or want == "auto" and up is not None and one[1] != up:      # 磁場往另一邊掃的：磁滯不一樣，不混在一起
                 continue
             up = one[1] if up is None else up
@@ -561,7 +583,7 @@ def scan_sets(want):
             took, data = [r for r, u in zip(took, use) if u], [d for d, u in zip(data, use) if u]
         if {w for d in data for w in "+-" if d[w]} == {"+", "-"}:
             out[T] = took[::-1], data, up
-        elif took:
+        elif took and way is None:
             print(f"\r{T:g} K：只有一邊電流的（run {'、'.join(map(str, took[::-1]))}），不畫          ")
     print("\r" + " " * 40 + "\r", end="")
     return out
@@ -573,13 +595,14 @@ def scan_curves(sets):
     out = []
     for T, color in zip(sets, plt.cm.plasma(np.linspace(0.02, 0.82, len(sets)))):
         runs, data, up = sets[T]
-        side = {}
+        side, val, ats = {}, {}, {}
         for w in "+-":
             have = [d[w] for d in data if d[w]]
-            at = np.array(sorted({b for d in have for b in d}))
-            val = np.array([[d.get(b, (np.nan,) * 4) for b in at] for d in have], float)
-            mid = [np.array([f(q[np.isfinite(q)]) if np.isfinite(q).any() else np.nan for q in val[:, :, j].T]) for j, f in ((0, np.mean), (1, np.median), (2, np.max), (3, np.mean))]
-            side[w] = at, mid[0], mid[1], np.where(np.isfinite(mid[0]), np.nan, mid[2]), mid[3]
+            ats[w] = np.array(sorted({b for d in have for b in d}))
+            val[w] = np.array([[d.get(b, (np.nan,) * 4) for b in ats[w]] for d in have], float)
+        for w in "+-":
+            mid = [np.array([f(q[np.isfinite(q)]) if np.isfinite(q).any() else np.nan for q in val[w][:, :, j].T]) for j, f in ((0, np.mean), (1, np.median), (2, np.max), (3, np.mean))]
+            side[w] = ats[w], mid[0], mid[1], np.where(np.isfinite(mid[0]), np.nan, mid[2]), mid[3]
         B_, p, hp, op, p2 = side["+"]
         near = np.abs(B_[:, None] - side["-"][0][None]).argmin(axis=1)       # 兩邊的磁場不一定一樣：找最近的，差超過半格的不算
         both = np.abs(side["-"][0][near] - B_) <= 0.6 * np.median(np.diff(B_))
@@ -594,10 +617,171 @@ def scan_curves(sets):
         five = np.array([np.median(q[np.isfinite(q)]) if np.isfinite(fair[j]) else np.nan for j in range(len(d)) for q in (fair[max(j - 2, 0):j + 3],)])      # 旁邊五個磁場取中間的：不被單獨一點帶走
         hi, lo, top = int(np.nanargmax(five)), int(np.nanargmin(five)), int(np.nanargmax(p + m))
         lost, over = both & ~ok, np.isfinite(least)
-        print(f"{T:g} K（run {'、'.join(map(str, runs))}{'' if up else '，磁場往下掃'}）：ΔI 最大 {(p + m)[top] * k:.4g} {unit}（{B_[top]:g} mT）；I+ + I- 從 {five[hi] * k:+.3g}（{B_[hi]:g} mT）到 {five[lo] * k:+.3g} {unit}（{B_[lo]:g} mT）"
+        said = (f"{T:g} K（run {'、'.join(map(str, runs))}{'' if up else '，磁場往下掃'}）：ΔI 最大 {(p + m)[top] * k:.4g} {unit}（{B_[top]:g} mT）；I+ + I- 從 {five[hi] * k:+.3g}（{B_[hi]:g} mT）到 {five[lo] * k:+.3g} {unit}（{B_[lo]:g} mT）"
               + (f"；{lost.sum()} 個磁場有一邊沒有看到 I_c" + (f"，其中 {over.sum()} 個是掃到的電流不夠大（三角形 = 至少這麼大）" if over.any() else "") if lost.any() else "") + (f"；{odd.sum()} 個磁場兩邊不是同一種跳（空心），先不要當成二極體效應" if odd.any() else ""))
-        out.append(dict(T=T, name=f"{T:g} K ({'/'.join(map(str, runs)) if len(runs) < 5 else f'{runs[0]}-{runs[-1]}'})", color=color, B=B_, p=p, m=m, odd=odd, more=least, p2=p2, m2=m2))
+        halves = [fair[(B_ * g > 0.05 * np.abs(B_).max()) & np.isfinite(fair)] for g in (-1, 1)]      # 負磁場、正磁場各平均差多少：過 0 有沒有換號
+        mean = [float(np.mean(h)) if len(h) > 5 else np.nan for h in halves]
+        err = [float(np.std(h) / np.sqrt(len(h) / 5)) if len(h) > 5 else np.nan for h in halves]      # 旁邊幾個磁場會一起動：當作五個算一個
+        sure = [abs(m_) > 3 * e_ for m_, e_ in zip(mean, err)]
+        jde = ("看不出正負差" if not any(sure) else "過 0 換號，像磁場造成的二極體效應" if all(sure) and mean[0] * mean[1] < 0 else "正、負磁場同一邊：零磁場也有，或電流、電壓的零點偏掉" if all(sure) else "只有一邊的磁場看得出來，再多量幾趟") if np.isfinite(mean + err).all() else "磁場只有一邊，看不出有沒有換號"
+        said += (f"\n　　I+ + I- 平均：負磁場 {mean[0] * k:+.3g} ± {err[0] * k:.2g}、正磁場 {mean[1] * k:+.3g} ± {err[1] * k:.2g} {unit} → {jde}" if np.isfinite(mean + err).all() else f"\n　　{jde}")
+        out.append(dict(T=T, name=f"{T:g} K ({'/'.join(map(str, runs)) if len(runs) < 5 else f'{runs[0]}-{runs[-1]}'})", color=color, B=B_, p=p, m=m, odd=odd, more=least, p2=p2, m2=m2, said=said))
+    print("\n【JDE：大的那一跳（上面畫的 I_c）】")
+    for q in out:
+        print(q["said"])
     return out
+
+
+def scan_same(runs):
+    """好幾趟裡，大的那一跳整條差 2.5 % 以上的（溫度變了）不要 → (用哪幾筆, 不用的)。兩筆（+I、-I）是一趟。"""
+    size = {r: np.nanmedian([q[2] for q in raw_[r][1].values()]) for r in runs}
+    mid = {w: np.nanmedian([size[r] for r in runs if raw_[r][0] == w]) for w in "+-"}
+    bad = [r for r in runs if abs(size[r] / mid[raw_[r][0]] - 1) > 0.025]
+    bad += [r + d for r in bad for d in (1, -1) if r + d in runs and raw_[r + d][0] != raw_[r][0] and abs(size[r + d] / mid[raw_[r + d][0]] - 1) > 0.015]
+    good = [r for r in runs if r not in bad]
+    return (good, sorted(set(bad))) if {raw_[r][0] for r in good} == {"+", "-"} else (list(runs), [])
+
+
+def scan_cross(at, g, left, main, level, near, usual):
+    """每個磁場第一次連續超過 level 的電流；大的那一跳之前都沒有 → 就是大的那一跳。"""
+    got = {}
+    for w in "+-":
+        got[w] = main[w].copy()
+        for n in range(len(at)):
+            y, far = left[w][n], 3 * near
+            over = np.where(np.isfinite(y), y > level, True)             # 跳上去之後當作一直超過
+            hit = [j for j in np.flatnonzero(over[:-far] & np.isfinite(y[:-far]) & (g[:-far] > 0.1 * usual)) if over[j:j + far].all()]
+            if hit and np.isfinite(main[w][n]):
+                j = hit[0]
+                x = g[j] if j == 0 or not y[j] > y[j - 1] else g[j - 1] + (level - y[j - 1]) / (y[j] - y[j - 1]) * (g[j] - g[j - 1])
+                got[w][n] = min(x, main[w][n])
+    return got
+
+
+def scan_low(runs):
+    """電壓第一次離開 0 的電流（照定義最小的 I_c），兩邊、每個磁場 → dict；看不出有更早的小台階 → None。
+    好幾趟的同一個磁場先平均電壓；扣掉一直都在的小電阻（接線、接觸），剩下的連續超過雜訊五倍 = 離開 0。大的那一跳之前都沒有 → 就是大的那一跳。"""
+    sides = {w: [raw_[r][1] for r in runs if raw_[r][0] == w] for w in "+-"}
+    at = np.array(sorted({b for q in sides["+"] for b in q} & {b for q in sides["-"] for b in q}))
+    tops = np.array([q[b][2] for w in "+-" for q in sides[w] for b in q], float)
+    if len(at) < 15 or np.isfinite(tops).sum() < 15:
+        return None
+    usual = float(np.nanmedian(tops))
+    g = np.linspace(0, 1.02 * float(np.nanmax(tops)), 260)
+    V, main = {}, {}
+    for w in "+-":
+        V[w], main[w] = np.full((len(at), len(g)), np.nan), np.full(len(at), np.nan)
+        for n, b in enumerate(at):
+            have = [q[b] for q in sides[w] if b in q]
+            line = [np.where(g < (ic if np.isfinite(ic) else i.max()) - 0.012 * usual, np.interp(g, i, v), np.nan) for i, v, ic in have]      # 各自只看到大的那一跳之前
+            V[w][n] = np.mean(line, axis=0)                              # 有一趟已經跳上去了就不算
+            main[w][n] = np.nanmean([ic for _i, _v, ic in have]) if any(np.isfinite(ic) for _i, _v, ic in have) else np.nan
+    calm = (g > 0.05 * usual) & (g < 0.28 * usual)
+    near = max(int(round(0.03 * usual / (g[1] - g[0]))), 1)
+    still = {w: np.tile(calm, (len(at), 1)) for w in "+-"}               # 哪些點還沒離開 0：先用最小的電流，找到之後再用到那裡重算
+    for _ in range(3):
+        xy = []
+        for w in "+-":
+            q = np.where(still[w] & np.isfinite(V[w]), V[w], np.nan)
+            x = np.where(np.isfinite(q), g, np.nan)
+            xy.append(((x - np.nanmean(x, axis=1, keepdims=True)).ravel(), (q - np.nanmean(q, axis=1, keepdims=True)).ravel()))
+        x, y = (np.concatenate(z) for z in zip(*xy))
+        ok = np.isfinite(x * y)
+        slope = float(np.sum(x[ok] * y[ok]) / np.sum(x[ok] ** 2))        # 一直都在的電阻（接線、接觸）：所有磁場同一個
+        left = {}
+        for w in "+-":
+            q = V[w] - slope * g
+            q = q - np.nanmean(np.where(still[w], q, np.nan), axis=1, keepdims=True)
+            one = np.array([np.convolve(np.pad(np.nan_to_num(z, nan=0.0), near, mode="edge"), np.ones(2 * near + 1) / (2 * near + 1), "valid") for z in q])
+            left[w] = np.where(np.isfinite(V[w]), one, np.nan)
+        noise = 1.48 * float(np.nanmedian(np.abs(np.concatenate([left[w][still[w]] for w in "+-"]))))
+        line_ = max(5 * noise, 1e-7)
+        first = scan_cross(at, g, left, main, line_, near, usual)
+        still = {w: (g > 0.05 * usual) & (g[None] < np.maximum(0.8 * np.nan_to_num(first[w], nan=0.35 * usual), 0.28 * usual)[:, None]) for w in "+-"}
+    other = scan_cross(at, g, left, main, 2 * line_, near, usual)
+    early = {w: first[w] < 0.88 * main[w] for w in "+-"}
+    if max(early[w].mean() for w in "+-") < 0.25:
+        return dict(none=True, level=line_)
+    return dict(none=False, B=at, p=first["+"], m=first["-"], p2=other["+"], m2=other["-"], P=main["+"], M=main["-"], level=line_, g=g, V=V, early=early)
+
+
+def scan_halves(B_, d):
+    """I+ + I- 在負磁場、正磁場各平均多少 ± → (平均, ±, 結論)。"""
+    ok = np.isfinite(d)
+    parts = [d[(B_ * s > 0.05 * np.abs(B_).max()) & ok] for s in (-1, 1)]
+    if min(len(q) for q in parts) < 6:
+        return None
+    rough = [q - np.array([np.median(q[max(j - 2, 0):j + 3]) for j in range(len(q))]) for q in parts]      # 差本來就隨磁場變：只算和旁邊幾個磁場比的亂跳
+    mean, err = [float(np.mean(q)) for q in parts], [float(max(np.std(q), np.std(np.diff(p)) / 2) / np.sqrt(len(q) / 5)) for q, p in zip(rough, parts)]
+    sure = [abs(a) > 3 * e for a, e in zip(mean, err)]
+    return mean, err, ("看不出正負差" if not any(sure) else "過 0 換號" if all(sure) and mean[0] * mean[1] < 0 else "正、負磁場同一邊" if all(sure) else "只有一邊的磁場看得出來")
+
+
+def scan_first(T):
+    """JDE 看電壓第一次離開 0 的地方：同一個溫度，磁場往上掃、往下掃各一組，放在同一張比。"""
+    k, unit, u = (1e6, "uA", "μA") if I_MAX >= 1e-6 else (1e9, "nA", "nA")
+    print(f"\n【JDE：{T:g} K，電壓第一次離開 0 的地方（最小的 I_c）】")
+    got = {}
+    for way, name in ((True, "往上掃"), (False, "往下掃")):
+        sets = scan_sets("auto" if COMPARE in (None, "auto") else COMPARE, T, way)
+        if T not in sets:
+            continue
+        runs, bad = scan_same(sets[T][0])
+        q = scan_low(runs)
+        txt = "、".join(map(str, runs)) + (f"；{'、'.join(map(str, bad))} 溫度變了，不用" if bad else "")
+        if q is None or q["none"]:
+            print(f"{name}（run {txt}）：" + ("資料太少，看不出來" if q is None else f"大的那一跳之前電壓都是 0（到 {q['level'] * 1e6:.2g} μV 以內），沒有更早的小台階：看上面大的那一跳就好"))
+            continue
+        half, twice = scan_halves(q["B"], q["p"] - q["m"]), scan_halves(q["B"], q["p2"] - q["m2"])
+        flip = np.interp(-q["B"], q["B"], q["m"], left=np.nan, right=np.nan)
+        far = np.isfinite(q["p"] - flip) & np.isfinite(q["p"] - q["m"])
+        a, b = (float(np.sqrt(np.mean((q["p"] - y)[far] ** 2))) for y in (q["m"], flip))
+        size = float(np.nanmedian(np.r_[q["p"], q["m"]]))
+        print(f"{name}（run {txt}）：超過 {q['level'] * 1e6:.2g} μV 算離開 0；一般在 {size * k:.3g} {unit}，大的那一跳在 {np.nanmedian(np.r_[q['P'], q['M']]) * k:.3g} {unit}")
+        if half is None:
+            print("　　磁場只有一邊，看不出有沒有換號")
+        else:
+            same = twice is not None and twice[2] == half[2] and all(x * y > 0 for x, y in zip(half[0], twice[0]))
+            print(f"　　I+ + I- 平均：負磁場 {half[0][0] * k:+.3g} ± {half[1][0] * k:.2g}、正磁場 {half[0][1] * k:+.3g} ± {half[1][1] * k:.2g} {unit}（大約 {100 * max(map(abs, half[0])) / size:.0f} %）→ {half[2]}"
+                  + ("" if half[2] == "看不出正負差" else "；標準放寬兩倍也一樣" if same else "；⚠ 標準放寬兩倍就不一樣，不可靠"))
+            if half[2] != "看不出正負差":
+                print(f"　　I+ 和 |I-| 差 {a * k:.3g}，和磁場翻過來的 |I-| 差 {b * k:.3g} {unit}" + ("：翻過來比較像，是二極體效應該有的對稱" if b < 0.8 * a else "：不翻比較像，正負沒有差" if a < 0.8 * b else "：分不出來"))
+        got[way] = dict(q, half=half, runs=runs, flip=flip)
+    if len(got) == 2 and all(q["half"] for q in got.values()):
+        (x, _e, xs), (y, _f, ys) = got[True]["half"], got[False]["half"]
+        both = xs == ys == "過 0 換號"
+        print("　→ " + ("兩個方向都過 0 換號、而且同一邊：不是掃場方向（磁通卡住）造成的，很像真的二極體效應（樣品兩邊邊緣不一樣也會這樣，要看對稱、對溫度才分得出來）" if both and x[0] * y[0] > 0 else "兩個方向換號的邊相反：跟著掃場方向走，像磁通卡住，不是二極體效應" if both
+                        else "兩個方向都看不出正負差" if xs == ys == "看不出正負差" else f"往上掃：{xs}；往下掃：{ys}。兩個方向不一樣，還不能說是二極體效應"))
+    elif len(got) == 1:
+        print(f"　→ 只有{'往上' if True in got else '往下'}掃的：還要反過來掃一次（B = ({B[1]:g}, {B[0]:g}, {abs(B[2]):g})），兩個方向一樣才算數")
+    if not got:
+        return
+    fig, ax = plt.subplots(3, 1, figsize=(7.2, 10), sharex=True, layout="constrained", gridspec_kw={"height_ratios": [1.5, 1, 1]})
+    for way, q in got.items():
+        full, tag = dict(ls="-", mfc=None) if way else dict(ls="--", mfc="white"), ("B up" if way else "B down") + f" ({'/'.join(map(str, q['runs'])) if len(q['runs']) < 5 else str(q['runs'][0]) + '-' + str(q['runs'][-1])})"
+        for y, big, color, lab in ((q["p"], q["P"], "#b2182b", "$I^+$"), (q["m"], q["M"], "#2166ac", "$|I^-|$")):
+            ax[0].plot(q["B"], big * k, "-", lw=0.8, alpha=0.35, color=color)
+            ax[0].plot(q["B"], y * k, "o", ms=3, lw=1.1, color=color, label=f"{lab} {tag}", **full)
+        ax[1].plot(q["B"], (q["p"] - q["m"]) * k, "o", ms=3, lw=1.1, color="k", label=tag, **full)
+        j = int(np.argmin(np.abs(q["g"] - 1.15 * np.nanmedian(np.r_[q["p"], q["m"]]))))      # 固定一個電流看電壓：不用挑標準
+        for w, color, lab in (("+", "#b2182b", "+I"), ("-", "#2166ac", "$-$I")):
+            ax[2].plot(q["B"], q["V"][w][:, j] * 1e6, "o", ms=3, lw=1.1, color=color, label=f"{lab}, {q['g'][j] * k:.3g} {u}" if way == max(got) else None, **full)
+        if way == max(got):
+            ax[2].plot(-q["B"], q["V"]["-"][:, j] * 1e6, ":", lw=1.4, color="#2166ac", label="$-$I, B flipped")
+    ax[0].set_ylabel(f"first |V| > {next(iter(got.values()))['level'] * 1e6:.2g} μV ({u})")
+    ax[0].set_title(f"{T:g} K (thin lines: the large jump)", fontsize=10)
+    ax[1].axhline(0, color="0.6", lw=0.8)
+    ax[1].set_ylabel(f"$I^+ + I^-$ ({u})")
+    ax[2].set_ylabel("|V| (μV)")
+    ax[2].set_xlabel(f"$B_{scan_axis}$ (mT)")
+    for one in ax:
+        one.axvline(0, color="0.8", lw=0.8, zorder=0)
+        one.legend(frameon=False, fontsize=8, ncol=2)
+    fig.savefig(os.path.join("scan_figures", f"JDE_first_{T:g}K.png"), dpi=300)
+    lines = [(1 if way else -1, b, q["p"][n], -q["m"][n], q["p"][n] - q["m"][n], q["P"][n], -q["M"][n]) for way, q in got.items() for n, b in enumerate(q["B"])]
+    np.savetxt(os.path.join("scan_figures", f"JDE_first_{T:g}K.csv"), np.array(lines), delimiter=",", header="sweep (1 up, -1 down),B (mT),first I+ (A),first I- (A),first I+ + I- (A),large jump I+ (A),large jump I- (A)", comments="")
+    plt.show()
+    print(f"圖：scan_figures 的 JDE_first_{T:g}K（最下面那格：固定一個電流，+I 和「磁場翻過來的 -I」疊得起來 = 二極體效應的對稱）")
 
 
 def scan_five(y):
@@ -609,6 +793,7 @@ def scan_second(curves):
     """第一個（I_c）上面跳得最大的那個 peak：隨磁場怎麼動、兩邊一不一樣大、是不是被第一個帶著走。這時候接面已經有電壓，會發熱；兩邊不一樣大不能直接叫 JDE。"""
     k, unit = (1e6, "μA") if I_MAX >= 1e-6 else (1e9, "nA")
     use = []
+    print("\n【第二個 peak：接面已經有電壓，不算 JDE】")
     for q in curves:
         seen = [np.isfinite(y).mean() for y in (q["p2"], q["m2"])]
         if min(seen) < 0.4:
@@ -702,15 +887,19 @@ def scan_compare():
     np.savetxt(os.path.join("scan_figures", "compare_T.csv"), np.array(table), delimiter=",", header="T (K),B (mT),I+ (A),I- (A),dI = I+ - I- (A),I+ + I- (A),eta (%),different jumps,dI at least (A),second I+ (A),second I- (A)", comments="", fmt="%.8g")
     plt.show()
     print("空心圓 = 一邊是先跳的一小步、一邊是大跳；空心三角形 = 至少這麼大（掃到的電流不夠）。單獨一張一張的在 scan_figures：compare_T_Ic、_dI、_sum、_eta")
+    try:
+        scan_first(min((q["T"] for q in curves), key=lambda T: abs(T - (T_K or 0))))
+    except Exception as e:                                               # 這一張畫不出來，其他照畫
+        print(f"（看小台階的那張畫不出來：{type(e).__name__}：{e}，第 {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else e.__traceback__.tb_lineno} 行）")
     scan_second(curves)
 
 
 def scan_start():
     """照最上面的設定量（DO = 0 只檢查，DO = 2 只畫每個溫度疊在一起）。"""
     global DO, _, again_, at0_, at_, auto_, c_, done_, each_, fields_, fine_, first_, from_, go_, got_, here_, hours_, i_, j_, k_, keep_, known_, \
-        last_, least_, left_, lines_, lost_, m_, mean_, miss_, more_, most_, n_, need_, off_, ok_, one_, open_, out_, p_, r_, row_, rows_, runs_, s_, \
-        same_, say_, scan_axis, scan_said, seen_, sets_, side_, size_, step_, stop_, sum_, t0_, t_, tab_, to_, trail_, try_, v_, w_, warm_, ways_, \
-        whole_, why_, wide_, x_, y, zero_
+        last_, least_, left_, lines_, lost_, m_, mean_, memo_, miss_, more_, most_, n_, need_, off_, ok_, one_, open_, out_, p_, r_, raw_, row_, \
+        rows_, runs_, s_, same_, say_, scan_axis, scan_said, seen_, sets_, side_, size_, step_, stop_, sum_, t0_, t_, tab_, to_, trail_, try_, v_, w_, \
+        warm_, ways_, whole_, why_, wide_, x_, y, zero_
     got_ = re.search(r"(?:^|_)([xyz])(?:$|_)", str(getattr(FIELD, "full_name", "")))
     scan_axis = got_.group(1) if got_ else "y"
     if WAY not in ("+-", "+", "-", "full"):
@@ -743,6 +932,7 @@ def scan_start():
     more_, lost_ = {"+": [], "-": []}, {"+": [], "-": []}                    # 別的 peak：細量哪幾段、（同樣那幾段，連續幾條沒有看到）
     fine_, miss_, trail_ = dict.fromkeys("+-", None if auto_ else FINE), dict.fromkeys("+-", 0), {"+": [], "-": []}      # 每一邊現在細量哪一段、連續幾條沒有看到 I_c、前面幾個磁場的 I_c
     step_ = float(np.diff(scan_path(ways_[0])).min())
+    raw_, memo_ = {}, {}                                                                # 每一筆每個磁場的那一條（看小台階用）
     wide_ = {"no": False, "wait": 0.0}                                       # 要不要加大最大電流：不要再問了嗎、等你等了多久
     if DO == 2:
         print(f"不量，只畫每個溫度疊在一起：{CONTACTS}，B{scan_axis}")
@@ -754,7 +944,7 @@ def scan_start():
             [p() for p in VOLT]
             SRC(0.0) if zero_ else SRC()                                         # 電流本來就是 0：再設一次 0，樣品沒有差別，量得到設一次要多久
         each_ = (monotonic() - t_) / 5 + WAIT                                    # 讀電壓、設電流、等
-        hours_ = len(fields_) * (1.5 + len(ways_) * REPEAT * ((len(scan_path(ways_[0])) + 10 + (scan_extra(1) * (2 if WAY == "full" else 1) if auto_ and PEAKS else 0)) * each_ + REST)) / 3600
+        hours_ = len(fields_) * (1.5 + len(ways_) * REPEAT * ((len(scan_path(ways_[0])) + scan_under() + 10 + (scan_extra(1) * (2 if WAY == "full" else 1) if auto_ and PEAKS else 0)) * each_ + REST)) / 3600
 
         scan_said = []
         print(f"{CONTACTS}　T = {T_K:g} K{'　' + NOTE if NOTE else ''}\n資料庫：{here_}（接在 run {last_} 後面）")

@@ -368,6 +368,20 @@ def _off_jump(t, got, g):
     return float(off[rows].mean())
 
 
+def _jumps(W, g, q, on, few=8):
+    """小台階那一格真的往上跳（True），還是從那裡開始斜著長、沒有跳（False）：前面、後面各幾點畫直線，延伸到那一格差多少（很多個磁場一起看）。"""
+    gap = []
+    for r in np.flatnonzero(on):
+        k = int(np.searchsorted(g, q["v"][r] * (1 + 1e-9), side="right")) - 1
+        y = [W[r, max(k - few, 0):k], W[r, k + 2:k + 2 + few]]
+        x = [g[max(k - few, 0):k], g[k + 2:k + 2 + few]]
+        ok = [np.isfinite(z) for z in y]
+        if min(o.sum() for o in ok) >= 5:
+            left, right = (np.polyval(np.polyfit(a[o] - g[k], z[o], 1), 0.5 * (g[min(k + 1, len(g) - 1)] - g[k])) for a, z, o in zip(x, y, ok))
+            gap.append(right - left)
+    return len(gap) >= SS.FEW and float(np.median(gap)) > 0.4 * float(np.median(q["h"][on]))
+
+
 def _own_jump(t, got, W, noise, g, lo, hi):
     """_find 的結果換成每一條 IV 自己跳上去的地方：線、峰、誤差都照它；慢慢長出來的那一段記在 early，不當成先跳的第一個 Ic。"""
     rows, at, step = got["rows"], got["at"].copy(), float(np.median(np.diff(g)))
@@ -377,7 +391,13 @@ def _own_jump(t, got, W, noise, g, lo, hi):
     j = np.searchsorted(g, np.where(np.isfinite(v), v, 0.0))
     up_v = np.where(np.isfinite(v), np.max([R[np.arange(len(v)), np.clip(j + x, 0, len(g) - 1)] for x in (-1, 0, 1, 2)], axis=0), np.nan)
     mid, err = RE.center(W, noise, np.where(np.isfinite(v), j, -1), g)
-    out = dict(t, v=v, d=np.where(np.isfinite(v), v + 0.5 * step, np.nan), mid=mid, err=err, small=[], up_v=up_v, up_top=up_v.copy(), huge=v.copy(), still=None, jumped=got["kind"],
+    small = []
+    for q in t["small"]:                                                 # 七成以上的磁場都看得到、真的跳一小步的：留著（第一個 Ic）；斷斷續續的才是慢慢長出來被當成一步（v2.226.0：以前全部丟掉，
+        with np.errstate(invalid="ignore"):                              # 正、負兩邊一邊丟、一邊留，會拿小台階去減主要那一跳）
+            on = q["v"] < v - np.maximum(3 * step, 0.07 * v)
+        if on.sum() >= max(SS.FEW, 0.7 * np.isfinite(v).sum()) and _jumps(W, g, q, on):
+            small.append(dict(q, v=np.where(on, q["v"], np.nan), d=np.where(on, q["d"], np.nan)))
+    out = dict(t, v=v, d=np.where(np.isfinite(v), v + 0.5 * step, np.nan), mid=mid, err=err, small=small, up_v=up_v, up_top=up_v.copy(), huge=v.copy(), still=None, jumped=got["kind"],
                early=np.where(np.isfinite(got["start"]) & (got["start"] < v), got["start"], np.nan), bands=[b for b in t["bands"] if b[0] > 1.15 * np.nanmax(v)])
     out["pre"] = float(np.nanmedian(got["pre"])) if np.isfinite(got["pre"]).any() else 0.0
     out["short"] = np.where(np.isfinite(v), 0, t["short"])

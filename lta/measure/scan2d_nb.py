@@ -63,6 +63,7 @@ def settings(contacts="", T=None, top=None, field=(-15.0, 15.0, 0.25), called=US
                  ("WAY", '"+-"', "\"+-\" = 0→+I、0→-I 輪流；\"+\" 或 \"-\" = 只掃一邊；\"full\" = -I_MAX 一路掃到 +I_MAX"),
                  ("POINTS", "50", "一條幾點（最少 40）；想省時間就把 B 的一格改大"),
                  ("FINE", '"auto"', "I_c 附近量細：\"auto\" = 自己找、跟著它移動；(300e-6, 480e-6) = 固定這一段；None = 整條一樣粗"),
+                 ("LOW", "True", "I_c（大的那一跳）下面也量細：電壓先離開 0 的地方在那裡，看 JDE 要用，一條多四成的點；False = 不量細，比較快"),
                  ("PEAKS", '"auto"', "I_c 上面還有別的 peak 也量細（最多再三個，每條多三到六成的點）；None = 只顧 I_c，比較快"),
                  ("PASSES", '"auto"', "走幾趟：\"auto\" = 至少 2、最多 5，自己看夠不夠；數字 = 固定幾趟；(2, 3) = 至少、最多"),
                  ("COMPARE", '"auto"', "量完再畫一張：每個溫度疊在一起（I_c、ΔI、I+ + I-、η；上面那個 peak 另外一張）。\"auto\" = 同一組接點，每個溫度拿最新的那一組；[12, 13] = 只用這幾筆 run；None = 不畫"),
@@ -85,7 +86,7 @@ def build(**kw):
                        "nbformat": 4, "nbformat_minor": 5}, ensure_ascii=False, indent=1)
 
 
-def hours(field, sides=2, points=69, each=0.3):
+def hours(field, sides=2, points=89, each=0.3):
     """一趟大約幾小時（每一點約 0.3 秒；真的多久看 notebook 印的，它會先量儀器多快）。"""
     lo, hi, step = (float(v) for v in field)
     return (abs(hi - lo) / abs(step) + 1) * (1.5 + sides * ((points + 10) * each + 0.3)) / 3600

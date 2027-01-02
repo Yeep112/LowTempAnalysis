@@ -11993,6 +11993,41 @@ def check_scan_temps_v2225():
     return f"三個溫度疊在一起，最大、最小和已知的差不到 9 μA；第二個 peak 不動、被帶著走、自己動分得出來；空心 {len(opened[0].get_xdata())} 個磁場；不該混的都沒有混"
 
 
+def check_scan_first_v2226():
+    """掃場 notebook V18：大的那一跳下面也量細；電壓第一次離開 0 的地方，往上掃、往下掃一起比（已知答案）；整條差太多的那一趟不拿來平均。"""
+    pins = "I+_1, V+_2, V-_3, I-_4"
+    top = dict(CONTACTS=pins, T_K=1.7, I_MAX=3e-4, B=(-9, 9, 0.25), NOTE="", COMPARE="auto", PASSES=1)
+    said_ = []
+    for name, split in (("同一邊", lambda w: 0.9), ("相反", lambda w: 0.9 * w), ("沒有", lambda w: 0.0)):
+        before, k = {}, 0
+        for w in (1, -1):
+            for nth, f in enumerate((1.0, 1.0, 0.95)):
+                for it, B, _low in _leave_pair(w, nth, split(w), f=f, seed=300 + len(said_)):
+                    k += 1
+                    m, side = it.map2d(), "+" if it.run_id % 2 else "-"
+                    S, F, Z = (np.asarray(a.values, float) for a in (m.slow, m.fast, m.z))
+                    before[f"IV_{pins}, T_1.7K, By, I_0_I{side}", k] = [(S[r, c], F[r, c], Z[r, c]) for r in range(len(B)) for c in range(F.shape[1])]
+        drawn = []
+        _kept, said, log, _last = _run_scan(None, DO=2, before=before, drawn=drawn, **top)
+        part = said[said.index("【JDE：1.7 K，電壓第一次離開 0"):]
+        assert not log and ("而且同一邊" in part) == (name == "同一邊") and ("跟著掃場方向走" in part) == (name == "相反") and ("都看不出正負差" in part) == (name == "沒有"), (name, part[:1500])
+        assert "5、6 溫度變了，不用" in part and "11、12 溫度變了，不用" in part, part[:700]
+        fig = next(f for f in drawn if len(f.axes) == 3 and f.axes[0].get_ylabel().startswith("first |V|"))
+        assert len(fig.axes[1].get_lines()) >= 2 and any("flipped" in str(x.get_label()) for x in fig.axes[2].get_lines())
+        said_.append(name)
+    world = lambda i, b, s: 6e-4 + 7 * (i - 1.3e-4) if i > 1.3e-4 else 0.0      # noqa: E731
+    most = {}
+    for low in (True, False):
+        kept, said, log, last = _run_scan(world, DO=1, LOW=low, **{**top, "B": (-3, 3, 0.5), "COMPARE": None})
+        rows = next(v for (n, _r), v in kept.items() if "I_0_I+" in n)
+        gaps = [np.diff(np.sort([i for b_, i, _v in rows if b_ == b])) for b in {q[0] for q in rows}]
+        grid = [np.sort([i for b_, i, _v in rows if b_ == b]) for b in {q[0] for q in rows}]
+        most[low] = max(float(d[(x[:-1] > 0.45e-4) & (x[:-1] < 1.0e-4)].max()) for d, x in zip(gaps, grid))
+        assert last == 0
+    assert most[True] < 5e-6 < most[False], most
+    return f"三種（{'、'.join(said_)}）都說對；溫度變了的那一趟不用；大的那一跳下面一格 {1e6 * most[True]:.1f} μA（不量細 {1e6 * most[False]:.1f}）"
+
+
 def check_scan_range_v2225():
     """掃場 notebook：掃的電流不夠大（使用者 2027-01-01「可以先暫停量測提醒我要拉大量測範圍 如果預先知道(例如通過溫度判定的話) 可以先行提醒我」）。
     量到一半：電流回到 0 才問、打新的就從那個磁場接著量；寫了 I_LIMIT 就自己加大、一次都不會超過；正常態的不問。量之前：照以前別的溫度推，不夠先問、不動儀器。"""
@@ -12071,6 +12106,100 @@ def check_least_v2225():
     assert not [ln for a in full.fig_.axes for ln in a.lines if "沒掃到" in str(ln.get_label())], "都掃到的不能多畫"
     assert LE.bounds(None, None, {}, D.BY[0])[1] == []
     return f"ΔI {len(got['^'][0])} 個磁場有下限、I⁺ + I⁻ {sum(len(x) for x, _y in both.values())} 個，都在真正的那一邊；都掃到的不多畫"
+
+
+def _leave_pair(way, nth, split, kind="kink", f=1.0, seed=0, early=True, nB=73):
+    """編的一趟（+I、−I 各一張，輪流量）：大的那一跳大約 120 μA，那之前電壓先離開 0（大約 48～115 μA，+I 和 −I 各往磁場的一邊移 split mT = 已知的正負差；kind：斜率變了 kink、真的跳一小步 step）。
+    → [(Run, 第一次離開 0 的真值)…]。way：1 磁場往上掃、−1 往下。"""
+    run, out = _round_runs(), []
+    for j, s in enumerate((1, -1)):
+        rng = np.random.default_rng(7000 + seed * 100 + 10 * nth + 3 * j + (way > 0))
+        B, I = np.linspace(-9, 9, nB)[::way], np.linspace(0, 3e-4, 151)
+        big = f * 1.2e-4 * (1 + 0.05 * np.cos(B / 2.9)) * (1 + rng.normal(0, 0.006, nB))
+        low = np.minimum(f * 1.2e-4 * (0.40 + 0.62 * np.exp(-((B + s * split) / 2.6) ** 2)), big) if early else big
+        more = np.where(I > low[:, None], (4e-6 if kind == "step" else 0.0) + 0.3 * (I - low[:, None]), 0.0) * (I <= big[:, None])
+        V = 0.05 * I + more + np.where(I > big[:, None], 9e-4 + 9.0 * (I - big[:, None]), 0.0) + rng.normal(0, 4e-7, (nB, len(I)))
+        k = 1 + 2 * nth + j + (20 if way < 0 else 0)
+        it = _Run(k, 1.7, m=_grid(1e-3 * B, s * I, s * V, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage_K2", "V"), "current_bias"))
+        it.info = run(k, 62 * nth + (600 if way < 0 else 0), 60, "+-"[j], rows=nB, T=1.7, B=(-9, 9), up=way > 0, step=0.25, n=151, I=3e-4)
+        out.append((it, B, low))
+    return out
+
+
+def check_leave_v2226():
+    """JDE：大的那一跳之前電壓就先離開 0（斜率變了、沒有跳），照最小的 Ic 看正負差（已知答案）。往上掃、往下掃都有的：同一邊 = 像二極體效應，相反 = 磁通卡住；沒有差、沒有先離開的不能說有。"""
+    from .analysis2d import diode as D
+    said, off = [], []
+    for name, ways, split, kind in (("真的有", (1, -1), lambda w: 0.9, "kink"), ("真的有，跳一小步", (1, -1), lambda w: 0.9, "step"), ("磁通", (1, -1), lambda w: 0.9 * w, "kink"), ("沒有", (1, -1), lambda w: 0.0, "kink"), ("只有往上", (1,), lambda w: 0.9, "kink")):
+        got = [q for w in ways for nth in (0, 1) for q in _leave_pair(w, nth, split(w), kind, seed=len(said))]
+        r = _run_page(D.NAME, [q[0] for q in got], size=(9, 14), jde_leave=True)
+        t = r.text
+        assert "電壓第一次離開 0 的地方（最小的 Ic" in t, (name, t[:900])
+        assert ("都過 0 換號，而且同一邊" in t) == name.startswith("真的有") and ("換號的邊相反" in t) == (name == "磁通") and ("都看不出正負差" in t) == (name == "沒有") and ("只有一個掃場方向" in t) == (name == "只有往上"), (name, t)
+        head, rows = r.export["first_departure"]
+        assert head[2].startswith("first I+") and head[4].startswith("first I+ + I-")
+        for row in rows:                                                     # 每個磁場讀到的和真值比
+            w = -1 if "往下" in str(row[0]) else 1
+            true = [q for q in got if (q[1][-1] > q[1][0]) == (w > 0)][:2]
+            for k, (_it, B, low) in enumerate(true):
+                if row[2 + k] != "":
+                    off.append(abs(abs(float(row[2 + k])) - 1e6 * low[int(np.abs(B - float(row[1])).argmin())]))
+        titles = [a.get_title() for a in r.fig_.axes]
+        assert any(x.startswith("電壓第一次離開 0") for x in titles) and any(x.startswith("固定 ") and "比電壓" in x for x in titles), titles
+        low_ = next(a for a in r.fig_.axes if a.get_title().startswith("固定 "))
+        assert any("翻過來" in str(x.get_label()) for x in low_.get_lines())
+        said.append(name)
+    assert np.percentile(off, 90) < 7 and np.median(off) < 4, np.percentile(off, [50, 90, 99]).round(1)      # 超過雜訊五倍才算：會比真的晚一點
+    # 沒有先離開的：一個字都不說；勾了加畫就說沒有
+    its = [q[0] for w in (1, -1) for q in _leave_pair(w, 0, 0.0, early=False, seed=9)]
+    r = _run_page(D.NAME, its, size=(9, 12))
+    assert "離開 0" not in r.text and "first_departure" not in r.export, [x for x in r.text.split("\n") if "離開 0" in x]
+    r = _run_page(D.NAME, its, size=(9, 12), jde_leave=True)
+    assert "沒有更早離開 0 的地方" in r.text
+    return f"{len(said)} 種（{'、'.join(said)}）都說對；讀到的電流一半差不到 {np.median(off):.1f} μA、九成 {np.percentile(off, 90):.1f} μA"
+
+
+def check_small_kept_v2226():
+    """真的先跳一小步的樣品：正、負兩邊要用同一種 Ic。以前有的圖整條小台階被丟掉，一邊用小台階、一邊用主要那一跳去減，正負差錯好幾成。"""
+    from .analysis2d import diode as D
+    worst = 0.0
+    for seed in range(6):
+        for way in (1, -1):
+            got = _leave_pair(way, 0, 0.5, "step", seed=40 + seed)
+            r = _run_page(D.NAME, [q[0] for q in got])
+            a = np.array([[abs(float(v)) if v != "" else np.nan for v in row[1:4]] for row in r.export["dI_vs_B"][1]])
+            far = a[:, 0] > 6.5
+            p, n = np.nanmedian(a[far, 1]), np.nanmedian(a[far, 2])
+            worst = max(worst, abs(p - n))
+            assert abs(p - n) < 12, f"第 {seed} 張（{'往上' if way > 0 else '往下'}）：磁場大的地方 I⁺ {p:.0f}、|I⁻| {n:.0f} μA，兩邊不是同一種"
+    return f"12 對，磁場大的地方兩邊最多差 {worst:.0f} μA"
+
+
+def check_passes_v2226():
+    """同一次量測的每一趟一列（使用者 2027-01-02「這裡有一些量測時的細節 也可以放進分析軟體中」）：run、平均 Ic、差幾 %、量多久；溫度變了的標出來，一鍵只選其他的。"""
+    from .analysis2d import diode as D
+    its = [q[0] for nth, f in enumerate((1.0, 1.004, 0.94)) for q in _leave_pair(1, nth, 0.0, early=False, f=f, seed=70)]
+    r = _run_page(D.NAME, its)
+    i = next(k for k, t in enumerate(r.text.split("\n")) if t.startswith("這次量測的每一趟（3 趟"))
+    row = [t.split() for t in r.text.split("\n")[i + 2:i + 5]]
+    assert [q[1] for q in row] == ["1、2", "3、4", "5、6"] and row[0][3] == "—" and "溫度可能變了" in " ".join(row[2]) and "溫度可能變了" not in " ".join(row[0] + row[1]), row
+    assert abs(float(row[2][3]) + 6) < 1 and abs(float(row[1][3])) < 1 and "1 小時 0 分" in " ".join(row[0]), row
+
+    class App:
+        def select_run_ids(self, ids):
+            self.ids = list(ids)
+    app = App()
+    PA = __import__("lta.analysis2d._passes", fromlist=["x"])
+    parts = [dict(run=q.run_id, it=q, side=1 if q.run_id % 2 else -1, B=np.arange(9.0), y=np.full(9, 1e-4 * (0.94 if q.run_id > 4 else 1.0))) for q in its]
+    from .core import rounds as RD
+    (_t, act), = PA.button([PA.look(parts, RD.same([q.info for q in its]), lambda q: q["y"])], [q.run_id for q in its])
+    act(app)
+    assert app.ids == [1, 2, 3, 4], app.ids
+    assert any("只選溫度沒變的" == a[0] for a in r.actions), [a[0] for a in r.actions]
+    same = _run_page(D.NAME, its[:4])
+    assert "這次量測的每一趟（2 趟" in same.text and "溫度可能變了" not in same.text and not any("只選溫度沒變的" == a[0] for a in same.actions)
+    assert "這次量測的每一趟" not in _run_page(D.NAME, its[:2]).text
+    return "三趟各一列，差 6 % 的那一趟標出來、一鍵拿掉；沒有變的不多話"
 
 
 def check_drift_v2225():
@@ -30491,6 +30620,10 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("掃場 2D 的 notebook：每個溫度的 I⁺ + I⁻ 疊在一起（已知答案；v2.225.0）", check_scan_temps_v2225)
     rep.check("掃場 2D 的 notebook：掃的電流不夠大，先提醒、停下來問（v2.225.0）", check_scan_range_v2225)
     rep.check("電流沒掃到 Ic 的磁場：ΔI、I⁺ + I⁻ 畫下限（v2.225.0）", check_least_v2225)
+    rep.check("掃場 2D 的 notebook：電壓第一次離開 0 的地方（V18；已知答案；v2.226.0）", check_scan_first_v2226)
+    rep.check("JDE：電壓第一次離開 0 的地方，往上掃、往下掃一起比（已知答案；v2.226.0）", check_leave_v2226)
+    rep.check("先跳一小步的樣品：正、負兩邊用同一種 Ic（v2.226.0）", check_small_kept_v2226)
+    rep.check("同一次量測每一趟的細節（v2.226.0）", check_passes_v2226)
     rep.check("同一次量測的兩趟溫度在飄：照樣平均、± 怎麼算（已知答案；v2.225.0）", check_drift_v2225)
     rep.check("最大的 η 是一小步和主要的跳相減：標不可信（v2.225.0）", check_two_kinds_v2225)
     rep.check("電流掃大一點補掃空著的那一段：接進原本那一張（已知答案；v2.225.0）", check_fill_v2225)
