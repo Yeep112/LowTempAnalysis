@@ -27,6 +27,7 @@ TIMES = 5.0              # 雜訊的幾倍算離開 0
 SHARE = 0.25             # 至少幾成的磁場在大的那一跳之前就離開 0，才值得說
 KINDS = ["自動", "電壓第一次離開 0（最小的 Ic）", "大的那一跳", "照描線描到的"]
 SMALL = 0.15             # 大的那一跳之前的電壓不到跳完的這麼多，才算「先長出來一點點」
+MISSED = 0.12            # 先跳的那一小步和雜訊差不多大：描線在這麼多的磁場看漏、讀到大的那一跳（v2.230.0：圖上一直往下掉的尖刺）→ 全部換成電壓第一次離開 0
 RUN = 3                  # 至少幾個磁場一起看，才說描線讀的是不是真的跳
 NO, TURN, SAME, ONE = "看不出正負差", "過 0 換號", "正、負磁場同一邊", "只有一邊的磁場看得出來"
 
@@ -289,11 +290,15 @@ def _known(w):
 
 def mixed(pairs, seen):
     """描線在有的磁場（有的溫度）讀到「沒有跳、斜率先變」的地方，有的讀到大的那一跳（或整段描不到）嗎：那樣相減出來的正負差沒有意義。
-    真的先跳一小步的不算：那是另一種 Ic，描線自己分得開（_small.py）。讀到斜率先變的要連續一成的磁場以上（兩三個是讀錯）；讀到大的那一跳的連續兩個就算（只有那幾個讀錯，最大值也會多報五成）。"""
+    真的先跳一小步的不算：那是另一種 Ic，描線自己分得開（_small.py）；可是那一小步和雜訊差不多大、描線看漏很多個磁場的（MISSED）要換：電壓好幾點一起看，看得到描線看漏的。讀到斜率先變的要連續一成的磁場以上（兩三個是讀錯）；讀到大的那一跳的連續兩個就算（只有那幾個讀錯，最大值也會多報五成）。"""
     soft = high = lost = 0
+    seen_, lack = False, False                                               # 有的磁場（溫度）讀得到那一小步；有的看漏很多個
+    for g in pairs:                                                          # 那一小步夠大的樣品（溫度），描線本來就讀得到：「大的那一跳」之前沒有別的，不在 seen 裡
+        seen_ |= any(w is not None and w.get("use") == 1 and "two" in w and np.mean(np.asarray(w["two"], bool)) >= 0.08 for w in g)
     for i, q in seen.items():
         if not moves(q):
             continue
+        step = miss = fields = 0                                             # 一個溫度一個溫度看：四個溫度只有一個看漏，也要換（不然低溫比小的、高溫比大的）
         for w, side, k, big in zip(pairs[i], (1, -1), ("p", "n"), ("P", "N")):
             B, v = np.asarray(w["B"], float), np.asarray(w["v"], float)
             near = np.abs(q["B"][None] - B[:, None]).argmin(axis=1)
@@ -303,9 +308,13 @@ def mixed(pairs, seen):
             low &= q["before"][side][near] < SMALL                           # 之後就是正常電阻的：那裡就是 Ic，上面那一跳不是接面的
             gone = ~np.isfinite(v) & np.isfinite(first_) & ~_known(w)
             high, lost = max(high, _run(two & ~low & (np.abs(v - main) < 0.05 * main))), max(lost, _run(gone) / max(0.08 * len(v), 5))
+            fields, miss = fields + len(v), miss + int((two & ~low & (q["before"][side][near] < SMALL) & (np.abs(v - main) < 0.05 * main)).sum())
             if low.sum() >= RUN and not _hops(q, side, near[low], v[low]):
                 soft = max(soft, _run(low) / max(0.1 * len(v), 5))
-    return soft >= 1 and high >= 2 or lost >= 1
+            elif low.sum() >= RUN:
+                step += int(low.sum())
+        seen_, lack = seen_ or step >= 0.08 * fields > 0, lack or miss >= MISSED * fields > 0
+    return soft >= 1 and high >= 2 or lost >= 1 or seen_ and lack
 
 
 def swapped(pair, q, kind):

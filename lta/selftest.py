@@ -610,20 +610,39 @@ LIGHT = ("程式檔語法", "啟動檔 LowTempAnalysis.pyw", "bat 檔格式", "�
          LIGHT_GUI, LOOKS, STARTUP, "測試的暫存資料用完都刪掉", "沒有被忽略的錯誤（功能其實沒作用）")
 
 
-WINDOW = ("軟體視窗：開啟並畫圖", LOOKS, "軟體視窗：量測時一直換圖（量測建議、處理那一列、只畫一次）",      # 雲端分兩台同時跑（v2.191.0）：最久的這幾項一台，其他的全部在另一台
-          # v2.228.0：另一台越來越久（Python 3.9 那台 26 分鐘被取消），把最久的這十二項搬過來，兩台差不多久。新加的很久的項目也放這裡
-          "比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", "座標軸：每個功能的名稱、單位和已知答案比（二次微分、lock-in、平移）",
-          "圖上的字換成英文：每個功能每一句都有（v2.191.0）", "電流零點：從正常態估、扣掉（已知答案；v2.206.0）", "描出隨磁場變的 Ic：正負疊在一起、兩種描法（已知答案）",
-          "論文圖：每個功能都能用、字不會被切掉（v2.194.0）", "只有一兩個磁場 Ic 突然變大、變小的讀得到；停在固定電流的第二個 Ic 和「接面和 bulk」一致；零星沒有先跳的空著（已知答案；v2.212.0）",
-          "描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）",
-          "對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）",
-          "描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", "兩種 Ic：先跳的小台階很小、斷斷續續的，不會靜靜換成主要那一跳；± 不會寫太大（已知答案；v2.211.0）",
-          "同一個溫度重掃的好幾趟合成一筆，每個 2D 功能都能用（已知答案；v2.228.0）")
+# 雲端每個平台分四台同時跑（v2.230.0；使用者 2027-01-02「雲端測試可以用多台電腦加速測試嗎」。以前兩台，久的那台要 25 分鐘）。
+# 開視窗把每個功能畫一遍是一整項、切不開，自己一台；其他的照名字分三份：新加的項目自己會分進去，不用排、不會漏。
+# SALT 是拿 2027-01-02 雲端真的時間挑的（四台差不多久）；以後有一台特別久，就照那時候的時間換一個數字。
+WINDOW = "軟體視窗：開啟並畫圖"
+SALT = 185
+
+
+def share(name):
+    """這一項在第幾台（1～4）。只看名字，每台電腦、每個 Python 算出來都一樣。"""
+    import zlib
+    return 4 if name == WINDOW else zlib.crc32(f"{SALT}{name}".encode("utf-8")) % 3 + 1
+
+
+def shares(part):
+    """--part 的寫法 → 要跑哪幾份。1/4～4/4 = 雲端的一台；1、2 = 前半、後半（自己的電腦上分兩個視窗跑，tools/old_env.py）。"""
+    part = str(part)
+    got = {"1": {1, 2}, "2": {3, 4}, "1/4": {1}, "2/4": {2}, "3/4": {3}, "4/4": {4}}.get(part)
+    if got is None:
+        raise ValueError(f"--part 只能是 1、2，或 1/4、2/4、3/4、4/4（不是 {part}）")
+    return got
+
+
+def _fresh_settings():
+    """測試用的介面設定檔刪掉（只在自我測試的暫存資料夾裡才刪）。"""
+    from .gui import style as ST
+    path = ST.settings_path()
+    if "lta_selftest_" in path and os.path.exists(path):
+        os.remove(path)
 
 
 class Report:
     """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。
-    part：1 = WINDOW 以外的全部、2 = 只有 WINDOW（雲端拆成兩台；兩台都過才算整套過，check_parts_v2191 會擋漏掉的）。"""
+    part：只跑其中幾份（shares；全部的份都過才算整套過，check_parts_v2191 會擋漏掉的）。"""
 
     def __init__(self, log, only=None, exact=None, part=None):
         self.log = log
@@ -631,13 +650,14 @@ class Report:
         self.only = [k.strip().lower() for k in (only or []) if k.strip()]
         self.exact = set(exact) if exact else None        # 只跑這幾項（名字整個一樣；收更新的輕量測試）
         self.part = part
+        self.shares = None if part is None else shares(part)
         self.skipped = []
 
     def wanted(self, name, also=()):
         if self.exact is not None:
             return name in self.exact
         if self.part is not None:
-            return (name in WINDOW) == (self.part == 2)
+            return share(name) in self.shares
         return not self.only or any(k in n.lower() for k in self.only for n in (name, *also))
 
     def check(self, name, fn, always=False, also=()):
@@ -646,6 +666,8 @@ class Report:
         if not always and not self.wanted(name, also):
             self.skipped.append(name)
             return True
+        if "另外開一個" in name:                                              # v2.230.0：自己開一個軟體視窗的，從乾淨的介面設定開始——雲端分幾台跑，前面跑過哪些不一定（清單那一項因為前一個測試把文字結果收起來而沒過）
+            _fresh_settings()
         t = time.time()
         te = TT.begin(_ETA) if _ETA["on"] else None
         try:
@@ -670,7 +692,7 @@ class Report:
         if self.exact is not None:
             self.log("（輕量：每個功能畫一次、排版、流暢度。整套的雲端 Windows、Mac 都跑過才會收）")
         elif self.part is not None:
-            self.log(f"（兩台裡的第 {self.part} 台：這次跑這一半，另一台跑另外 {len(self.skipped)} 項；兩台都過才算整套過）")
+            self.log(f"（只跑第 {self.part} 份，另外 {len(self.skipped)} 項在別的份；每一份都過才算整套過）")
         elif self.skipped:
             self.log(f"（只跑名字含「{'、'.join(self.only)}」的項目；略過 {len(self.skipped)} 項。發佈前一定要整套跑）")
 
@@ -10705,8 +10727,11 @@ def check_two_ic_v2205():
     assert any("第一個 Ic" in n for n in names) and any("第二個 Ic" in n for n in names) and "有兩種 Ic" in c.text, (names, c.text[-400:])
     # 一張雜訊大、看不到這麼小的台階 → 提醒；兩張都看得到 → 不提醒
     loud = _two_ic(6, -1, 62, noise=7.0)[0]
-    say = [_run_page("二極體效應 JDE", [its[0], b]).text for b in (its[1], loud)]
+    from .analysis2d import _leave as LV
+    say = [_run_page("二極體效應 JDE", [its[0], b], jde_ic=LV.KINDS[3]).text for b in (its[1], loud)]
     assert "雜訊比較大" not in say[0] and "雜訊比較大" in say[1], (say[0][:300], say[1][:500])
+    auto = _run_page("二極體效應 JDE", [its[0], loud])                        # 自動：描線看漏，換成電壓第一次離開 0（v2.230.0）；雜訊小的不換
+    assert auto.text.startswith("Ic = 電壓第一次離開 0 的電流") and not _run_page("二極體效應 JDE", its).text.startswith("Ic = 電壓第一次"), auto.text[:300]
     # 第二個不隨磁場變 → 不畫、不給按鈕，文字寫它在哪裡；自己選第二個的照樣畫（使用者 2026-12-31「第二個 Ic 如果不會變化就不用畫出來」，v2.208.0）
     lab = lambda r: [t for ax in r.fig_.axes for t in ax.get_legend_handles_labels()[1]]      # noqa: E731
     still = [_two_ic(5, 1, 61)[0], _two_ic(6, -1, 62)[0]]
@@ -12919,7 +12944,8 @@ def check_fixed_line_v2212():
         return q
     for odd in (True, False):
         r = _run_page("二極體效應 JDE", [side(1, 31, odd), side(-1, 32, False)])
-        assert ({n for n, w in r.doubt.items() if w == DI.ALONE} == {"I⁺ + I⁻ 最大", "η 最大"}) == odd == ("單獨突出" in r.text), (odd, r.cards, r.doubt)
+        big = dict(r.cards)["I⁺ + I⁻ 最大"]                                  # v2.230.0：單獨突出的一點不當最大（以前照寫、標 ⚠）；文字照樣說有這一點
+        assert ("單獨突出" in r.text) == odd and DI.ALONE not in r.doubt.values() and big.startswith("0 "), (odd, r.cards, r.doubt)
     assert RE.pct(float("nan")) == "—" and DI._n(-0.0) == "0" and DI._pc(-3.0) == "−3 %"
     return f"停在固定電流的：「接面和 bulk」列得出來（{min(said):.4g} ~ {max(said):.4g} μA）、R_N 不拿它上面的；會變的 R_N = 13 Ω；零星沒有先跳的磁場空著，中心最多差 {worst[0]:.2g} mT、ΔI 最大差 {worst[1]:.2g} μA；只有一到三個磁場 Ic 突然變大變小的 24 張，讀錯 {sum(wrong.values())} 個磁場"
 
@@ -18311,28 +18337,37 @@ def check_housekeep():
 
 
 def check_parts_v2191():
-    """v2.191.0（使用者 2026-12-28「7做」）：雲端的整套測試拆成兩台。每一項剛好在其中一台；每個平台的兩台都要有；收更新、發佈不會只跑一半。"""
+    """雲端的整套測試分四台（v2.191.0 兩台 → v2.230.0 四台）：每一項剛好在其中一台；每個平台的四台都要有；收更新、發佈不會只跑一部分。"""
     checks, _laps = item_names()
-    for name in WINDOW:
-        assert name in checks, f"{name} 不在測試裡：名字改了要一起改 WINDOW，不然兩台都不跑"
-    a, b = Report(lambda *_: None, part=1), Report(lambda *_: None, part=2)
-    assert all(a.wanted(n) != b.wanted(n) for n in checks + ["以後新加的項目"]) and a.wanted("以後新加的項目"), "每一項剛好在一台"
+    assert WINDOW in checks, f"{WINDOW} 不在測試裡：名字改了要一起改 WINDOW"
+    names = checks + ["以後新加的項目"]
+    for parts in (("1", "2"), ("1/4", "2/4", "3/4", "4/4")):
+        reps = [Report(lambda *_: None, part=k) for k in parts]
+        assert all(sum(r.wanted(n) for r in reps) == 1 for n in names), "每一項剛好在一台"
+    n = [sum(share(k) == q for k in checks) for q in (1, 2, 3, 4)]
+    assert n[3] == 1 and min(n[:3]) > 0.7 * max(n[:3]), f"四台差太多：{n}"
+    assert share("程式檔語法") == 2 and share("bat 檔格式") == 2 and share("讀取資料庫") == 2, "分法不能每台電腦不一樣"
+    for bad in ("3", "0", "5/4", ""):
+        try:
+            shares(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"--part {bad} 應該要擋下來，不然那一台什麼都沒跑也算過")
     path = os.path.join(TOOL_ROOT, ".github", "workflows", "test.yml")
     if not os.path.exists(path):
         return "沒有 workflow（下載的版本）"
     with open(path, encoding="utf-8") as f:
         src = f.read()
-    names = re.findall(r'\{ name: "((?:Windows|Mac) · Python [^"]+)"[^\n]*?\bpart: "?([12])"?', src)
     whole = {}
-    for n, k in names:
-        assert n.endswith("｜前半" if k == "1" else "｜後半"), n
-        whole.setdefault(n.rsplit("｜", 1)[0], []).append(k)
-    assert len(whole) == 4 and all(sorted(v) == ["1", "2"] for v in whole.values()), whole
+    for name, k in re.findall(r'\{ name: "((?:Windows|Mac) · Python [^"]+)"[^\n]*?\bpart: "([^"]*)"', src):
+        assert name.endswith(f"｜{k}"), name
+        whole.setdefault(name.rsplit("｜", 1)[0], []).append(k)
+    assert len(whole) == 4 and all(sorted(v) == ["1/4", "2/4", "3/4", "4/4"] for v in whole.values()), whole
     assert src.count("selftest --part ${{ matrix.part }}") == 2, "一般的和用 bat 的都要帶 part"
     from . import updater as U
     import inspect
-    assert "--part" not in inspect.getsource(U), "收更新、發佈在使用者電腦上不能只跑一半"
-    return f"{len(whole)} 個平台各兩台"
+    assert "--part" not in inspect.getsource(U), "收更新、發佈在使用者電腦上不能只跑一部分"
+    return f"{len(whole)} 個平台各四台；每台 {n[0]}、{n[1]}、{n[2]}、{n[3]} 項"
 
 
 def check_report_timing():
@@ -23039,6 +23074,7 @@ def _day_pictures(app, root, pump, iso, day):
             KC.press(types.SimpleNamespace(widget=b))
         assert paint.hold or paint.stop, "選了就先讓那張圖算"
         pump(lambda: card() is None and app.result is not None and tree.selection() == (ids[k],), "點一張就畫")
+        pump(lambda: app._text_open, "文字結果照原本的打開")                 # 結果先到、文字後到：電腦忙的時候等固定幾下不夠（v2.230.0）
         pump(extra=12)
         assert layers() == 0, "小圖要整個收掉，不能蓋在圖上"
         assert paint.stop and app._text_open and app._date_filter == ("day", iso(2)), (paint.stop, app._text_open, app._date_filter)
@@ -23365,6 +23401,370 @@ def _gui_one_size(app, root, pump, d):
         with PN.Keep(fig, [0]):
             assert np.allclose(ST.box_cells(fig), (1, 1)), (r, c, hr, ST.box_cells(fig))
         assert np.allclose(ST.box_inches({}, fig, whole=True), (8, 5)) and max(ST.box_inches({}, fig)) <= 13.01
+
+
+_CARDS = {}
+
+
+def _watch_cards():
+    """從現在起，每一張結果卡的名字都記下來（哪一個分析模組 → 名字）；回傳「不記了」。"""
+    from .core.registry import Result
+    was = Result.__init__
+
+    def init(self, *a, **k):
+        was(self, *a, **k)
+        mod = sys._getframe(1).f_globals.get("__name__", "")
+        if ".analysis" in mod:
+            _CARDS.setdefault(mod.rsplit(".", 1)[-1], {}).update({str(c[0]): str(c[1]) for c in (self.cards or [])})
+    Result.__init__ = init
+    return lambda: setattr(Result, "__init__", was)
+
+
+def check_formulas_v2230():
+    """v2.230.0（使用者 2027-01-02「除了圖上可以直接看到的數據外 各種參數計算都要標記一下」）：這次測試裡出現過的每一張結果卡，不是圖上直接讀得到的，lta/formulas.py 都要寫怎麼算；
+    JDE 的公式拿編的資料照寫的重算一次，和卡片一樣。"""
+    from . import formulas as FM
+    from .analysis2d import diode as D
+    from .core.registry import load_analyses
+    names = {}
+    for lst in load_analyses().values():
+        for a in lst:
+            names.setdefault(a.func.__module__.rsplit(".", 1)[-1], []).append(a.name)
+    lack = {}
+    for mod, cards in _CARDS.items():
+        for n in cards:
+            if names.get(mod) and all(FM.missing(f, [n]) for f in names[mod]):
+                lack.setdefault(mod, []).append(f"{n} = {cards[n]}")
+    assert not lack, f"這些數字沒有寫怎麼算（lta/formulas.py 的 FEATURE；圖上直接讀得到的放 PLAIN）：{lack}"
+    every = [a for v in names.values() for a in v]
+    assert all(any(a.startswith(k) for a in every) for k in (*FM.FEATURE, *FM.MORE)), [k for k in (*FM.FEATURE, *FM.MORE) if not any(a.startswith(k) for a in every)]
+    r = _run_page(D.NAME, _updown_v2229(T=2.1, diode=3e-5, ups=(True,), n=1)[0])
+    said, c = FM.of(D.NAME, [q[0] for q in r.cards]), {q[0]: _num(q[1]) for q in r.cards}
+    assert len(said) >= 4 and any(t.startswith("η = ") for t in said) and FM.more(D.NAME), said
+    head, rows = r.export["dI_vs_B"]
+    p, n = (np.array([float(w[k]) for w in rows if "" not in w[2:4]]) for k in (2, 3))       # I⁺、I⁻（負的）
+    eta = (p + n) / (p - n)
+    assert abs(c["ΔI 最大"] - (p - n).max()) < 1 and abs(abs(c["I⁺ + I⁻ 最大"]) - np.abs(p + n).max()) < 1 and abs(abs(c["η 最大"]) - 100 * np.abs(eta).max()) < 1, (c, (p - n).max())
+    return f"{sum(len(v) for v in _CARDS.values())} 種結果卡都有；JDE 照公式重算一樣"
+
+
+def check_missed_v2230():
+    """JDE 四個溫度要用同一種 Ic（v2.230.0）：低溫的小台階清楚、高溫的和雜訊差不多大，描線在高溫看漏、讀到大的那一跳 → 自己換成電壓第一次離開 0，和真值比；雜訊小的不換。
+    η 最大不能由單獨跳出來的一點決定（最邊上的、中間的都試）。"""
+    from .analysis2d import _leave as LV, diode as D
+
+    def pair(h, noise, T_, seed, base, kink=0.015):
+        out, run = [], _round_runs()
+        for nth in (0, 1):
+            for j, s in enumerate((1, -1)):
+                rng = np.random.default_rng(seed * 100 + 10 * nth + j)
+                B, I = np.linspace(-15, 15, 101), np.linspace(0, 1e-3, 201)
+                big = 7.7e-4 * (1 + 0.1 * np.exp(-(B / 4) ** 2)) * (1 + rng.normal(0, 0.01, len(B)))
+                low = np.minimum(7.7e-4 * (0.42 + 0.5 / (1 + np.exp((s * B - 0.9) / 1.5))) * (1 + rng.normal(0, 0.012, len(B))), big)
+                V = np.where(I > low[:, None], h + kink * (I - low[:, None]), 0) * (I <= big[:, None]) + np.where(I > big[:, None], 9e-4 + 3 * (I - big[:, None]), 0) + rng.normal(0, noise, (len(B), len(I)))
+                k = base + 1 + 2 * nth + j
+                it = _Run(k, T_, m=_grid(1e-3 * B, s * I, s * V, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage_K2", "V"), "current_bias"))
+                it.info = run(k, 62 * (k + base), 60, "+-"[j], rows=len(B), T=T_, B=(-15, 15), up=True, step=0.3, n=201, I=1e-3)
+                out.append((it, low))
+        return out
+
+    def wrong(r, tag, src):
+        rows = [w for w in r.export["dI_vs_B"][1] if str(w[0]).startswith(tag)]
+        return max(float(np.mean([w[2 + k] == "" or abs(abs(float(w[2 + k])) * 1e-6 - t) > 8e-5 for w, t in zip(rows, src[k][1])])) for k in (0, 1))
+    was, now = [], []
+    for seed in (4, 7):
+        cold, warm = pair(8e-6, 4e-7, 1.15, seed, 0), pair(1.8e-6, 1e-6, 2.05, seed, 20)
+        its = [q[0] for q in cold + warm]
+        line, auto = _run_page(D.NAME, its, size=(9, 12), jde_ic=LV.KINDS[3]), _run_page(D.NAME, its, size=(9, 12))
+        was.append(wrong(line, "2.05", warm))
+        now.append(max(wrong(auto, "2.05", warm), wrong(auto, "1.15", cold)))
+        assert "電壓第一次離開 0 的電流" in auto.text.split("\n")[0], auto.text[:300]
+        calm = _run_page(D.NAME, [q[0] for q in cold], size=(9, 12))
+        assert "電壓第一次離開 0 的電流" not in calm.text.split("\n")[0], "看得清楚的照描線"
+    assert min(was) > 0.5 and max(now) < 0.05, (was, now)
+    q = dict(B=np.linspace(-10, 10, 81))
+    y, e = 0.3 * np.tanh(-q["B"] / 2) + np.random.default_rng(1).normal(0, 0.01, 81), np.full(81, 0.02)
+    for j in (0, 1, 30, 79, 80):
+        z = y.copy()
+        z[j] = 0.55 * np.sign(z[j] or 1)
+        got = float(np.nanmax(np.abs(D.joined(q, z, e))))
+        assert got < 0.34, (j, got)
+    assert np.array_equal(D.joined(q, y, e), y), "沒有跳的一點都不動"
+    peak = y + 0.3 * np.exp(-((q["B"] + 5) / 0.6) ** 2)
+    assert np.nanmax(np.abs(D.joined(q, peak, e))) > 0.55, "連著幾個磁場都高的是真的"
+    return f"看漏小台階的溫度：描線讀錯 {min(was):.0%} 以上，自己換掉之後不到 {max(max(now), 0.01):.0%}；單獨一點不當最大"
+
+
+def check_pages_v2230():
+    """v2.230.0：JDE 五頁——掃場 notebook 量完看得到的圖都在；每一頁 × 好幾個溫度／一個溫度／一個方向／只有一趟，寬的、窄的都畫得出來、字不互相蓋住；
+    換頁只換圖：文字結果、結果卡、匯出和總覽一模一樣；圖上的數字就是匯出的數字；沒有東西可以畫的那一格說為什麼。"""
+    from .analysis2d import _pages as PG, diode as D
+    from .axischeck import clipped
+    from .core import figtext as FT
+    from .gui import panels as PN
+
+    def bump(fig):
+        """標題、軸名、圖裡的字互相蓋住的。"""
+        r, got = fig.canvas.get_renderer(), []
+        for ax in fig.axes:
+            if ax.get_visible():
+                got += [(t.get_text(), t.get_window_extent(r)) for t in (ax.title, ax._left_title, ax.xaxis.label, ax.yaxis.label, *ax.texts) if t.get_visible() and t.get_text().strip()]
+        out = []
+        for k, (a, p) in enumerate(got):
+            for b, q in got[k + 1:]:
+                w, h = min(p.x1, q.x1) - max(p.x0, q.x0), min(p.y1, q.y1) - max(p.y0, q.y0)
+                if w > 3 and h > 3:
+                    out.append((a[:24], b[:24]))
+        return out
+    sets = {}
+    sets["三個溫度、往上往下、兩趟"] = [it for k, T_ in enumerate((1.3, 1.9, 2.7)) for it in _updown_v2229(T=T_, diode=1.2e-5 - 3e-6 * k, flux=4e-6, lag=0.5, base=20 * k, n=2, size=1.2e-4 * (1 - 0.12 * k), high=2.6e-4 - 1.5e-5 * k)[0]]
+    sets["三個溫度、只有往上"] = [it for it in sets["三個溫度、往上往下、兩趟"] if it.m.slow.values[0, 0] < 0]
+    sets["一個溫度、兩趟"] = [it for it in sets["三個溫度、只有往上"] if it.T == 1.3]
+    sets["一個溫度、一趟"] = sets["一個溫度、兩趟"][:2]
+    sets["先離開 0"] = [it for w in (1, -1) for n in (0, 1) for it, _B, _l in _leave_pair(w, n, 0.9)]
+    drew, said = 0, {}
+    for name, its in sets.items():
+        base = _run_page(D.NAME, its, size=(13, 9))
+        for page in PG.PAGES[1:]:
+            for size in ((13, 9), (6.5, 12))[:2 if name in ("三個溫度、只有往上", "先離開 0") else 1]:      # 窄的只試兩種：雲端要快
+                r = _run_page(D.NAME, its, size=size, jde_page=page)
+                fig = r.fig_
+                fig.canvas.draw()
+                assert fig._lta_page == page and r.cards == base.cards and {k: v for k, v in r.export.items()} == {k: v for k, v in base.export.items()}, (name, page, "換頁不能換數字")
+                more = [t for t in r.text.split("\n") if t not in base.text.split("\n")]
+                assert all("上面那個 peak" in t or "「是不是真的」" in t or "「單一溫度」" in t or "「每一趟」" in t for t in more), (name, page, more)
+                said[name, page] = more
+                live = [ax for ax in fig.axes if ax.get_visible()]
+                assert live and all(ax.lines or ax.images or ax.collections or ax.texts for ax in live), (name, page, "空的一格沒有說為什麼")
+                zh = {q for one in FT.texts(fig) for q in FT.left(one.get_text())}
+                assert not zh, (name, page, "圖上的字沒有英文（core/figtext.WORDS）", zh)
+                bad = list(clipped(fig)) + bump(fig)
+                if page == PG.PASSES and "一趟" not in name:                  # 每一趟和平均讀同一種 Ic：細線要圍著粗線（以前細線讀到大的那一跳）
+                    for ax in live:
+                        thick, thin = ([ln for ln in ax.get_lines() if ln.get_linewidth() == w] for w in (1.5, 0.7))
+                        for w in thick:
+                            b = np.sort(np.asarray(w.get_xdata(), float))
+                            at = lambda ln: np.interp(b, *(np.asarray(v, float)[np.argsort(ln.get_xdata())] for v in (ln.get_xdata(), ln.get_ydata())))      # noqa: E731
+                            for ln in thin:
+                                if ln.get_color() == w.get_color():
+                                    off = float(np.nanmean(np.abs(at(ln) / at(w) - 1) > 0.15))
+                                    assert off < 0.04, (name, size, ax.get_title(loc="left"), round(off, 3))
+                assert not bad and PN.on_top(fig) == 0, (name, page, size, bad[:4])
+                drew += 1
+    # 圖上的就是匯出的
+    its = sets["一個溫度、兩趟"]
+    r = _run_page(D.NAME, its, size=(13, 9), jde_page=PG.TEMPS)
+    odd = next(ax for ax in r.fig_.axes if ax.get_ylabel().startswith("I⁺ + I⁻"))
+    line = max((ln for ln in odd.get_lines() if ln.get_gid() != "nohover"), key=lambda ln: len(ln.get_xdata()))
+    head, rows = r.export["dI_vs_B"]
+    b_, p_, n_ = (next(k for k, h in enumerate(head) if str(h).startswith(w)) for w in ("B (", "I+", "I-"))
+    want = {round(float(q[b_]), 6): float(q[p_]) + float(q[n_]) for q in rows if "" not in (q[p_], q[n_])}
+    got = [(round(float(b), 6), float(v)) for b, v in zip(line.get_xdata(), line.get_ydata()) if np.isfinite(v)]
+    assert len(got) > 60 and all(abs(want[b] - v) < 1e-6 * max(1, abs(v)) + 1e-3 for b, v in got if b in want) and sum(b in want for b, _v in got) > 60, got[:3]
+    ways = {name: " ".join(said[name, PG.REAL]) for name in sets}
+    assert "反過來掃" in ways["三個溫度、只有往上"] and "反過來掃" not in ways["三個溫度、往上往下、兩趟"] and "沒有更早的小台階" in ways["三個溫度、往上往下、兩趟"] and not ways["先離開 0"], ways
+    assert any("沒有好幾趟" in t for t in said["一個溫度、一趟", PG.PASSES]) and any("259" in t or "26" in t for t in said["三個溫度、往上往下、兩趟", PG.UPPER]), said
+    assert any("沒有看到" in t for t in said["先離開 0", PG.UPPER]), said["先離開 0", PG.UPPER]
+    return f"{len(sets)} 種資料 × 5 頁 × 寬、窄 = {drew} 張：數字、匯出和總覽一樣，字不互相蓋住"
+
+
+def _fake_log(root, days, temp, ch="9"):
+    """編的冷凍機 log：這幾天每分鐘一筆，溫度 = temp(epoch 秒)。"""
+    import datetime as dt
+    for day in days:
+        d = f"{day:%y-%m-%d}"
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+        t0 = dt.datetime(day.year, day.month, day.day)
+        with open(os.path.join(root, d, f"CH{ch} T {d}.log"), "w", encoding="utf-8") as f:
+            f.writelines(f"{w:%d-%m-%y},{w:%H:%M:%S},{temp(w.timestamp()):.6e}\n" for w in (t0 + dt.timedelta(minutes=m) for m in range(1440)))
+
+
+def check_heat_private_v2230():
+    """量的時候的溫度（冷凍機 log 的 CH9，使用者 2027-01-02 同意兩次的範圍）：只有 gui/heatstrip.py 讀得到數字；不是參數（AI、存下來的流程打不開）；分析的圖、文字、匯出裡沒有；磁場和時間對得起來。"""
+    import datetime as dt
+    from .analysis2d import _pages as PG, diode as D
+    from .core import fridgelog as FL
+    from .gui import heatstrip as HS
+    from .core.registry import load_analyses
+    from types import SimpleNamespace
+    # 誰讀得到 log 的數字：原本就有的兩個（清單下面那一行、🌡 視窗，自己選資料夾才有），加上這一個。多一個地方就要先問使用者
+    may = {"core/fridgelog.py", "gui/fridge_ui.py", "gui/heatstrip.py", "gui/app.py", "selftest.py"}
+    here, seen = os.path.dirname(os.path.abspath(__file__)), set()
+    for folder, _d, files in os.walk(here):
+        for fn in files:
+            if fn.endswith(".py"):
+                rel = os.path.relpath(os.path.join(folder, fn), here).replace(os.sep, "/")
+                with open(os.path.join(folder, fn), encoding="utf-8") as f:
+                    src = f.read()
+                if not rel.startswith("measure/") and re.search(r"\b(FL|FRL|fridgelog)\.(series|describe|stats|cooldowns)\(|fridgelog import [^\n]*\b(series|describe|stats|cooldowns)\b", src):
+                    seen.add(rel)
+    assert seen <= may, f"{sorted(seen - may)} 也讀冷凍機 log 的數字：這是使用者的隱私，要先問兩次"
+    with open(os.path.join(here, "gui", "heatstrip.py"), encoding="utf-8") as f:
+        src = f.read()
+    assert src.count("FL.series(") == 1 and "FL.SAMPLE" in src and not re.search(r"savefig|open\(|gui_settings|_save|log_event|add_figure", src), "只讀 CH9、不存檔、不記設定"
+    a = next(x for x in load_analyses()["2D"] if x.name == D.NAME)
+    assert not any("heat" in q.key for q in a.params), "不能是參數：AI 的 set_params、存下來的流程會打開它"
+    for fn in ("ai/tools.py", "ai/server.py"):
+        if os.path.exists(os.path.join(here, *fn.split("/"))):
+            with open(os.path.join(here, *fn.split("/")), encoding="utf-8") as f:
+                txt = f.read()
+            assert "_heat_on" not in txt and "heatstrip.toggle" not in txt and "warm_log" not in txt, fn
+    with open(os.path.join(here, "ai", "tools.py"), encoding="utf-8") as f:
+        assert "with heatstrip.hidden(app):" in f.read(), "拍整個視窗給 AI 之前要先收起來"
+    # 磁場和時間對得起來：第 m 分鐘的溫度 = 1737.31 + 0.02 m（故意編一個不會剛好撞到別的數字的），磁場一分鐘走 0.2 mT
+    root = TMP.mkdtemp("lta_heat_")
+    try:
+        t0 = dt.datetime(2026, 2, 3, 22, 0)
+        _fake_log(root, [t0.date(), t0.date() + dt.timedelta(days=1)], lambda t: 1737.31 + 2e-2 * (t - t0.timestamp()) / 60)
+        _fake_log(root, [t0.date()], lambda t: 77.0, ch="6")
+        info = SimpleNamespace(start=f"{t0:%Y-%m-%d %H:%M:%S}", duration_s=100 * 60.0)
+        B = np.linspace(10e-3, -10e-3, 101)
+        b, v = HS.trace(root, [(info, B)])
+        assert len(v) == 101 and np.allclose(v, 1737.31 + 2e-2 * (10e-3 - b) / 0.2e-3, atol=2e-2), (len(v), v[:3], b[:3])
+        late = SimpleNamespace(start="2026-03-01 00:00:00", duration_s=600.0)
+        assert HS.trace(root, [(late, B)])[1].size == 0, "沒有 log 的時間：空的，不猜"
+        # 分析頁：接上 log 也不會出現在任何拿得到的地方
+        from .core.registry import Book
+        its = [it for n in (0, 1) for it, _B, _l in _leave_pair(1, n, 0.5)]
+        for it in its:
+            it.info.start, it.info.duration_s = f"{t0 + dt.timedelta(minutes=101 * ((it.run_id - 1) // 2)):%Y-%m-%d %H:%M:%S}", 6000.0
+            it.book = Book([q.info for q in its], None, FL.WarmLog(root))
+        r = _run_page(D.NAME, its, size=(11, 7), jde_page=PG.PASSES)
+        groups = r.fig_._lta_passes
+        assert len(groups) == 1 and [n for n, _p in groups[0][3]] == ["第 1 趟", "第 2 趟"], [n for n, _p in groups[0][3]]
+        said = " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint, [x.get_text() for ax in r.fig_.axes for x in ax.texts + [ax.title, ax.yaxis.label]])))
+        assert not any(w in said for w in ("1737", "1738", "1739", "1740", "1741", "CH9", root)) and not any("T (" in ax.get_ylabel() for ax in r.fig_.axes), said[:500]
+    finally:
+        TMP.remove(root)
+    return f"讀得到數字的只有 {len(seen)} 個檔；CH9、只有那幾趟的時間；圖、文字、匯出、AI 都沒有"
+
+
+def run_gui_pages(rep, timeout=40):
+    """JDE 分五頁（v2.230.0）：左邊一列換頁、不用重新描線；窄的視窗也不疊；「每一趟」按「＋ 量的時候幾 K」下面才多一排，換頁、收起來就不見。另外開一個小視窗。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過 JDE 五頁的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        import datetime as dt
+        import inspect
+        from .ai import tools as AIT
+        from .analysis2d import _pages as PG, diode as D
+        from .core import fridgelog as FL
+        from .gui import guide as GU, heatstrip as HS, panels as PN, theme as T
+        from .gui.app import App, prepare
+        gc.collect()
+        d = TMP.mkdtemp("lta_pages_")
+        spec = [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])]
+
+        def more(add, rng):
+            ids = []
+            for k, T_ in enumerate((1.3, 2.1)):
+                for n in range(2):
+                    for it, _B, _l in _leave_pair(1, n, 0.5 - 0.2 * k, f=1 - 0.2 * k, seed=70 + k):
+                        m = it.m
+                        ids.append(add("IV vs By", f"IV_I+_1, V+_2, V-_3, I-_4, T_{T_}K, By, I_0_I{'+' if m.fast.values[0, -1] > 0 else '-'}, from -9mT", spec,
+                                       ["y_field", "appl_current", "meas_voltage_K2"], np.column_stack([m.slow.values.ravel(), m.fast.values.ravel(), m.z.values.ravel()])))
+            return {"pg": ids}
+        path = os.path.join(d, "X001_pg.db")
+        ids = make_db(path, extra=more)["pg"]
+        logs = os.path.join(d, "log")
+        t0 = dt.datetime(2026, 2, 3, 1, 0)
+        _fake_log(logs, [t0.date()], lambda t: 1.3 + 1e-3 * np.sin(t / 900))
+        prepare(root)
+        root.geometry(f"{min(T.px(1500), root.winfo_screenwidth() - 40)}x{min(T.px(950), root.winfo_screenheight() - 80)}+20+20")
+        root.deiconify()
+        said, app = [], None
+        root.report_callback_exception = lambda *e: said.append("".join(traceback.format_exception(*e))[-900:])
+
+        def pump(until, what, extra=30):
+            t1 = time.time()
+            while not until():
+                if time.time() - t1 > timeout:
+                    raise AssertionError(f"等不到：{what}；{said[:1]}")
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            for _ in range(extra):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+        try:
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            app.warm_log = lambda: FL.WarmLog(logs)
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            for k, i in enumerate(sorted(ids)):
+                info = next(q for q in app.all_runs if q.run_id == i)
+                info.start, info.duration_s = f"{t0 + dt.timedelta(minutes=70 * (k // 2)):%Y-%m-%d %H:%M:%S}", 3600.0
+            app.select_run_ids(ids)
+            pump(lambda: app.result is not None, "選資料")
+            GU.goto_feature(app, D.NAME)
+            pump(lambda: app.result is not None and getattr(app, "_pair_pages", None), "哪一頁那一列")
+            assert set(app._pair_pages) == set(PG.PAGES), list(app._pair_pages)
+            text, took = str(app.result.text), {}
+            for page in PG.PAGES[1:]:
+                t1 = time.time()
+                app._pair_pages[page].event_generate("<Button-1>")
+                pump(lambda: getattr(app.fig, "_lta_page", None) == page, page, extra=5)
+                took[page] = time.time() - t1
+                gui_settle(app, root)
+                assert PN.on_top(app.fig) == 0 and not narrow_problems(app, 0.18), (page, narrow_problems(app, 0.18))
+                assert ("heat" in app._pair_pages) == (page == PG.PASSES), "「＋ 量的時候幾 K」只在每一趟那一頁"
+                assert HS.is_on(app) is False and "_heat_box" not in app.__dict__, "沒有按就不能讀、不能畫"
+            assert not app._pair_views and not app._pair_ways, "分頁看的時候不列「看哪張」「排法」"
+            app._pair_pages["heat"].event_generate("<Button-1>")
+            pump(lambda: HS.is_on(app) and app._heat_box["box"].winfo_manager(), "下面多一排溫度")
+            lines = [ln for ax in app._heat_box["fig"].axes for ln in ax.get_lines()]
+            assert len(lines) == 4 and all(np.nanmax(np.abs(np.asarray(ln.get_ydata()) - 1.3)) < 2e-3 for ln in lines), len(lines)
+            assert not any("T (K)" == ax.get_ylabel() for ax in app.fig.axes) and "1.30" not in str(app.result.text).replace(text, ""), "不能進分析的圖、文字"
+            with HS.hidden(app):
+                assert not app._heat_box["box"].winfo_manager()
+            assert app._heat_box["box"].winfo_manager() and "hidden" in inspect.getsource(AIT._png_window)
+            app._pair_pages[PG.TEMPS].event_generate("<Button-1>")
+            pump(lambda: getattr(app.fig, "_lta_page", None) == PG.TEMPS, "換頁")
+            assert not app._heat_box["box"].winfo_manager() and not app._heat_box["fig"].axes, "換頁就收起來、不留著"
+            app.set_panel_hidden(1)
+            pump(lambda: app._panels_hidden_now == 1, "收起一張")
+            app._pair_pages[PG.ONE].event_generate("<Button-1>")
+            pump(lambda: getattr(app.fig, "_lta_page", None) == PG.ONE, "換頁")
+            assert app._panels_hidden_now == 0, "一頁記一份：別頁不會跟著少一張"
+            for w in (760, 980):                                             # 圖變窄：上下排，不互相蓋住
+                root.geometry(f"{T.px(w)}x{T.px(700)}")
+                gui_settle(app, root)
+                for page in (PG.TEMPS, PG.PASSES):
+                    app.set_params({"jde_page": page})
+                    pump(lambda: getattr(app.fig, "_lta_page", None) == page, page)
+                    gui_settle(app, root)
+                    assert PN.on_top(app.fig) == 0, (w, page)
+            from .gui import basket_ui as BK
+            had, fin = len(BK.load()), []
+            assert BK.add_pages(app, done=fin.append)
+            pump(lambda: bool(fin), "五頁放進簡報籃")
+            mine = BK.load()[had:]
+            BK.save(BK.load()[:had])
+            assert fin == [5] and [e["title"].split("　")[0] for e in mine] == list(PG.PAGES[1:]), (fin, [e["title"] for e in mine])
+            assert app.current_param("jde_page") == PG.PASSES, "回到原本那一頁"
+            app.set_params({"jde_page": PG.ALL})
+            pump(lambda: getattr(app.fig, "_lta_page", "x") is None, "回總覽")
+            assert not said, said[0]
+            return "；".join(f"{k} {v:.1f} s" for k, v in took.items()) + "；溫度按了才有，換頁就收"
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+    rep.check("JDE 分五頁：換頁、窄的視窗、「＋ 量的時候幾 K」按了才有（v2.230.0，另外開一個視窗）", go)
 
 
 def run_gui_updown(rep, timeout=60):
@@ -31085,6 +31485,9 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("先跳一小步的樣品：正、負兩邊用同一種 Ic（v2.226.0）", check_small_kept_v2226)
     rep.check("JDE：每個磁場、每個溫度用同一種 Ic（已知答案；v2.227.0）", check_one_kind_v2227)
     rep.check("JDE：往上掃、往下掃拆成兩部分，對溫度（已知答案；v2.229.0）", check_twoway_v2229)
+    rep.check("JDE：小台階和雜訊差不多大的溫度，自己換成同一種 Ic；單獨一點不當 η 最大（已知答案；v2.230.0）", check_missed_v2230)
+    rep.check("JDE 分五頁：每一頁每一種資料都畫得出來，數字和總覽一樣（v2.230.0）", check_pages_v2230)
+    rep.check("量的時候的溫度（冷凍機 log）：只在畫面上，圖、匯出、AI 都拿不到（v2.230.0）", check_heat_private_v2230)
     rep.check("掃場 2D 的 notebook：自己反過來掃（V19；已知答案；v2.228.0）", check_scan_back_v2228)
     rep.check("同一個溫度重掃的好幾趟合成一筆，每個 2D 功能都能用（已知答案；v2.228.0）", check_mean_v2228)
     rep.check("同一次量測每一趟的細節（v2.226.0）", check_passes_v2226)
@@ -31179,7 +31582,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("外部擴充資料夾（自動更新不會蓋掉）", check_plugins)
     rep.check("使用者資料夾只有一個位置（Mac 統一、舊的搬過來）", check_user_paths)
     rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
-    rep.check("雲端拆成兩台跑：每一項剛好在一台、每個平台兩台都在（v2.191.0）", check_parts_v2191)
+    rep.check("雲端分四台跑：每一項剛好在一台、每個平台四台都在（v2.230.0）", check_parts_v2191)
     rep.check("收更新：雲端全過、你看過之後才在這台電腦跑輕量測試（整個收一次）", check_light_receive)
     rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
     rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
@@ -31216,6 +31619,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
         run_gui_days(rep)
         run_gui_sets(rep)
         run_gui_updown(rep)
+        run_gui_pages(rep)
         run_gui_measure(rep)
         run_gui_looks(rep)
         rep.check("JDE 量測進度的視窗：按鈕、捲動、150 %（v2.224.0）", check_jdeplan_ui_v2224)      # 會套用軟體的外觀：放在單獨開的量測控制台後面，不影響它
@@ -31259,7 +31663,7 @@ def check_freeze():
 
 
 def main(gui=True, log=print, only=None, light=False, scale=None, part=None):
-    """part：雲端拆成兩台（1、2），見 Report。light：只跑 LIGHT 那幾項（收更新時在使用者電腦上跑的）；scale：介面大小（1.5 = 150 %），檢查別的縮放用。"""
+    """part：分幾台同時跑（見 shares）。light：只跑 LIGHT 那幾項（收更新時在使用者電腦上跑的）；scale：介面大小（1.5 = 150 %），檢查別的縮放用。"""
     os.environ.setdefault("MPLBACKEND", "Agg")
     if gui:
         from .core import tkgc
@@ -31292,7 +31696,10 @@ def main(gui=True, log=print, only=None, light=False, scale=None, part=None):
     _real_logs = _MF0.candidates
     _MF0.candidates = lambda: [os.environ[_MF0.ENV]] if os.environ.get(_MF0.ENV) else []
 
+    unwatch = _watch_cards()                     # 跑過的每一張結果卡都記名字，最後看有沒有寫怎麼算（v2.230.0）
+
     def unguard():
+        unwatch()
         _MF0.candidates = _real_logs
         _unguard_recv()
         _unguard_data()
@@ -31588,6 +31995,7 @@ def main(gui=True, log=print, only=None, light=False, scale=None, part=None):
         return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
                 + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
     rep.check("測試的暫存資料用完都刪掉", temp_gone)
+    rep.check("結果卡的數字：不是圖上直接讀得到的都寫了怎麼算（v2.230.0）", check_formulas_v2230, always=True)
     rep.check("沒有被忽略的錯誤（功能其實沒作用）", lambda: check_swallowed(log), always=True)
     _Q0.WATCH = None
     rep.summary()

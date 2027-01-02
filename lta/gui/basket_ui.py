@@ -194,6 +194,63 @@ def add_each(app, done=None, wait_s=120.0):
     return True
 
 
+def add_pages(app, done=None, wait_s=120.0):
+    """JDE 的五頁（analysis2d/_pages）各畫一次、各一頁放進籃子（v2.230.0）。放過同一組 → 換成新的圖，標題、備註、順序留著。畫完回到原本那一頁；中間自己點了別的就停。"""
+    from ..analysis2d import _pages as PG
+    if getattr(app, "_each_job", None) is not None or app.result is None:
+        return False
+    a, ids, back, todo = app.current[app.category], sorted(i.run_id for i in app._selected_infos()), app.current_param("jde_page"), list(PG.PAGES[1:])
+    if len(load()) + len(todo) > MAX_ITEMS:
+        app.status(f"簡報籃放不下（最多 {MAX_ITEMS} 頁，現在 {len(load())} 頁）：先拿掉一些", "warn")
+        return False
+    st = dict(k=0, t=0.0, n=0)
+    app._each_job = st
+
+    def end(said, kind="ok"):
+        app._each_job = None
+        app.set_params({"jde_page": back})
+        app.status(said, kind)
+        show_new(app)
+        if done is not None:
+            done(st["n"])
+
+    def ask():
+        st["t"] = time.time()
+        app.status(f"🧺 五頁放進簡報籃：{st['k'] + 1}／{len(todo)}（{todo[st['k']]}）…", "info")
+        if app.current_param("jde_page") != todo[st["k"]]:
+            app.set_params({"jde_page": todo[st["k"]]})
+        app.root.after(80, look)
+
+    def look():
+        if app._each_job is not st:
+            return
+        page = todo[st["k"]]
+        if sorted(i.run_id for i in app._selected_infos()) != ids or app.current[app.category] is not a or app.current_param("jde_page") != page:
+            app._each_job = None
+            app.status(f"🧺 停下來了（放了 {st['n']} 頁）：中間選了別的", "warn")
+            return
+        if getattr(app, "_draw_on", False) or getattr(app, "_compute_job", None) is not None or getattr(app.fig, "_lta_page", None) != page:
+            if time.time() - st["t"] > wait_s:
+                return end(f"🧺 「{page}」畫不出來，停下來了（放了 {st['n']} 頁）", "warn")
+            app.root.after(60, look)
+            return
+        items = load()
+        src = [os.path.basename(getattr(app.db, "path", "") or ""), a.name, page, *map(str, ids)]
+        at = next((k for k, e in enumerate(items) if e.get("src") == src), None)
+        e = dict(_now(app, _new_name(len(items))), title=f"{page}　{a.title(app.probe)}", named=True, src=src)
+        if at is None:
+            items.append(e)
+        else:
+            old = items[at]
+            items[at] = dict(e, title=old.get("title", ""), note=old.get("note", ""), side=old.get("side", True))
+        save(items)
+        st["n"] += 1
+        st["k"] += 1
+        ask() if st["k"] < len(todo) else end(f"🧺 {st['n']} 頁都放進簡報籃了（⬆ 輸出 →「🧺 簡報籃」排順序、輸出 PowerPoint、PDF、HTML）")
+    ask()
+    return True
+
+
 def replace(app, k):
     """第 k 頁的圖換成主畫面現在的（v2.204.0，建議 10）：順序、備註、右邊放不放結果、自己打的標題都留著；run、結果、參數換新的。
     那一頁是論文圖視窗加的 → 照同一組樣式重畫。回傳新的那一項；沒有圖 → None。"""

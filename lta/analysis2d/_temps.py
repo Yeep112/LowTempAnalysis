@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..analysis1d._common import dot
 from ..core import gapless as GL, hues as HU
 from . import ic_trace as T
 
@@ -111,7 +112,7 @@ def draw(fig, gs, show, got, pairs, names, say, by, dots, clickable, shade, arro
                 one.axvline(q["c"] / ss, color="0.55", lw=0.8, ls=":", zorder=0, gid="nohover")
         if r == 0:
             left.legend(fontsize=7.5, ncol=2, loc="upper right")
-            right.set_title("η：灰色 = 分不出來", fontsize=9.5, loc="left")
+            right.set_title("η：灰色 = 分不出來" if roomy else "η", fontsize=9.5, loc="left")
     top = min(1.25 * max(max(peak), 2.0), 105.0)
     for left, right in axes:
         right.set_ylim(-top, top)                                            # 每個溫度同一把尺：變小看得出來
@@ -139,7 +140,7 @@ def summary(fig, cell, xs, got, ok, at, ss, fs, unit, bu, ways=None):
             left.errorbar(t[on], 100 * y[on, 0], yerr=200 * y[on, 1], fmt=mk + ("-" if not k else "--"), color=HU.BACK if two and w < 0 else HU.ODD, mfc=face, ms=5, lw=1.2, elinewidth=1.0, capsize=3,
                           label=f"{say(b)} {bu}" + ({1: " ↑", -1: " ↓"}.get(int(w), "") if two else ""))
     left.set_ylabel("η (%)")
-    left.set_title("η 對溫度（碰到 0 = 看不出來）", fontsize=9.5, loc="left")      # 誤差線畫兩倍誤差，文字結果有寫
+    left.set_title("η 對溫度（碰到 0 = 看不出來）" if fig.get_figwidth() * fig.dpi / dot(fig) > 560 else "η 對溫度", fontsize=9.5, loc="left")      # 誤差線畫兩倍誤差，文字結果有寫
     left.legend(fontsize=7.5)
     w = np.array([widest(got[i]) for i in ok]) / fs
     for v in sorted(set(way), reverse=True):

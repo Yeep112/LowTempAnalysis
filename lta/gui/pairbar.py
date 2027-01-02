@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import tkinter as tk
 
+from ..analysis2d import _pages as PG
 from ..analysis2d import _temps as TM
 from ..analysis2d import diode as D
 from ..analysis2d import ic_trace as T2
 from ..analysis2d._common import near_T
 from ..core import rounds as RD
+from . import heatstrip as HS
 from . import theme as T
 from .widgets import Flow, Pill, Tooltip
 
@@ -23,7 +25,7 @@ BASE = 3                 # 前面固定三張，後面是「輔助」加畫的�
 
 def build(app, parent):
     bar = app._pair_bar = tk.Frame(parent, bg=T.CARD)                       # 兩列：選溫度、看哪一張（放不下各自換行）
-    bar.rows = [Flow(bar, bg=T.CARD, gap=T.px(5), pady=T.px(2)) for _k in range(3)]      # 溫度、排法、看哪張
+    bar.rows = [Flow(bar, bg=T.CARD, gap=T.px(5), pady=T.px(2)) for _k in range(4)]      # 溫度、排法、看哪張、哪一頁
     app._pair_sig = None
     return bar
 
@@ -157,6 +159,12 @@ def arrange(app, rows):
     app.status("一個溫度一列：左邊 I⁺、|I⁻| 疊在一起（塗色 = 差多少），右邊 η，最下面是對溫度" if rows else "每個溫度一個顏色疊在一起；「看哪張」可以只看其中一張", "ok")
 
 
+def turn(app, page):
+    """換一頁。"""
+    app.set_params({"jde_page": page})
+    app.status(PG.ASK[page], "ok")
+
+
 def view(app):
     """前三張現在只看第幾張：編號；三張都看 → None；看其中兩張 → -1。後面加畫的不算（要看才會自己加）。"""
     from . import panels as PN
@@ -200,6 +208,7 @@ def shown(app):
 
 def refresh(app):
     _refresh(app)
+    HS.refresh(app)                                                          # 「每一趟」下面量的時候的溫度（v2.230.0；自己按才有）
     if shown(app) != app.__dict__.get("_pair_was"):              # 這一頁有沒有自己的溫度那一列變了 → 清單上面的「只看」跟著收、放
         app._pair_was = shown(app)
         from . import condchips
@@ -220,11 +229,14 @@ def _refresh(app):
             bar.pack_forget()
         app._pair_sig = None
         return
-    cur, way = view(app) if views else None, arranged(app) if views else ""
-    sig = (a.name, tuple(got), tuple(miss), cur, way, len(app.all_runs), T.CARD, T.PX, T.ACCENTS["2D"]["main"])
+    page = PG.chosen({"jde_page": app.current_param("jde_page")}) if views else None      # 分成五頁看（v2.230.0）
+    paged = page not in (None, PG.ALL)
+    cur, way = view(app) if views and not paged else None, arranged(app) if views and not paged else ""
+    heat = HS.is_on(app) if page == PG.PASSES and app.warm_log() is not None else None      # None = 不列「＋ 量的時候幾 K」
+    sig = (page, heat, a.name, tuple(got), tuple(miss), cur, way, len(app.all_runs), T.CARD, T.PX, T.ACCENTS["2D"]["main"])
     if sig != app._pair_sig:
         app._pair_sig = sig
-        _fill(app, bar, got, views if way != "rows" else (), cur, miss, way)
+        _fill(app, bar, got, views if way != "rows" and not paged else (), cur, miss, way, page, heat)
     if not bar.winfo_manager():
         bar.pack(fill="x", pady=(T.px(2), T.px(4)), before=app.param_scroll)
         app._drop_first_hint()
@@ -241,11 +253,11 @@ def _chip(row, text, on, tip, cmd, half=False):
     return lab
 
 
-def _fill(app, bar, got, views, cur, miss=(), way=""):
+def _fill(app, bar, got, views, cur, miss=(), way="", page=None, heat=None):
     for row in bar.rows:
         row.clear()
         row.pack_forget()
-    app._pair_chips, app._pair_views, app._pair_ways = {}, {}, {}
+    app._pair_chips, app._pair_views, app._pair_ways, app._pair_pages = {}, {}, {}, {}
 
     def head(row, text, tip):
         row.pack(fill="x")
@@ -255,7 +267,7 @@ def _fill(app, bar, got, views, cur, miss=(), way=""):
     if len(got) + len(miss) > 1:
         head(bar.rows[0], "溫度", "一個溫度 = 正、負電流兩張（軟體自己配：同一組接點、同一段磁場）。點一下疊上去，再點一下拿掉")
         from ..analysis2d import _twoway as TW
-        lack = TW.missing([i for i in app.all_runs if any(i.run_id in ids for _t, ids, _s in got)], app.all_runs) if views or way else []      # 只有一個掃場方向的溫度（v2.229.0）
+        lack = TW.missing([i for i in app.all_runs if any(i.run_id in ids for _t, ids, _s in got)], app.all_runs) if page else []      # 只有一個掃場方向的溫度（v2.229.0）
         for temp, ids, state in got:
             back = next((w for t, w in lack if near_T(t, temp)), None)
             arrow, tell = ("", "") if back is None else (" ↑" if back == "往下掃" else " ↓", f"\n只有{'往上' if back == '往下掃' else '往下'}掃（↑＝磁場往上、↓＝往下）：還缺{back}的，才分得出是不是卡住的磁通")
@@ -287,6 +299,12 @@ def _fill(app, bar, got, views, cur, miss=(), way=""):
                 app._pair_chips[key] = _chip(bar.rows[0], text, False, f"一次只看一個溫度：換成{say}", lambda w=back: step(app, w))
         if any(s != "on" for _t, _i, s in got):
             app._pair_chips["all"] = _chip(bar.rows[0], "全部疊上來", False, f"{len(got)} 個溫度都疊上來", lambda: pick_all(app))
+    if page:
+        head(bar.rows[3], "哪一頁", "同一組數字，照要回答的問題換一組圖。文字結果、匯出不變")
+        for key in PG.PAGES:
+            app._pair_pages[key] = _chip(bar.rows[3], PG.SHORT.get(key, key), key == page, f"{PG.ASK[key]}\n⚛ {PG.MEANS[key]}", lambda k=key: turn(app, k))
+        if heat is not None:
+            app._pair_pages["heat"] = _chip(bar.rows[3], "✓ 量的時候幾 K" if heat else "＋ 量的時候幾 K", heat, "圖的下面多一排：每一趟量的時候樣品的溫度（冷凍機 log 的 CH9）。\n按了才讀、關掉軟體就忘記；只畫在畫面上，存圖、匯出、AI 都沒有\n⚛ 溫度高的那一趟 Ic 比較小：細線分開是因為溫度，還是真的變了", lambda: HS.toggle(app), half=not heat)
     if way:
         once = sum(s == "on" for _t, _i, s in got) < 2                       # 一個溫度、同一次量測的好幾趟
         head(bar.rows[1], "排法", "同一次量測的好幾趟怎麼放。看 I_c 的形狀：平均；看哪一趟的溫度飄了：一趟一列、疊在一起" if once

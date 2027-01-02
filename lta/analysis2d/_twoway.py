@@ -145,40 +145,43 @@ def missing(infos, runs):
     return sorted(out)
 
 
-def upper(pairs, got, i, j, pp, fs):
-    """更上面的那一跳（接面已經有電壓之後）也照樣拆：只在 JDE 用的那個 Ic 以上找，好幾趟平均 → look 的結果；沒有那一跳 → None。"""
+def high(pair, q, pp, fs, top=None):
+    """更上面的那一跳（接面已經有電壓之後）：只在 JDE 用的那個 Ic 以上找，好幾趟平均 → dict(B, p, n, dc, de, each = {1：每一趟, −1：…})；沒有那一跳 → None。"""
     from ..core.registry import sharp
     from . import _average as AV, ic_trace as T
-    top = max(float(np.nanmax(np.r_[got[k]["p"], got[k]["n"]])) for k in (i, j) if np.isfinite(np.r_[got[k]["p"], got[k]["n"]]).any())
+    have = np.r_[q["p"], q["n"]]
+    if not np.isfinite(have).any():
+        return None
+    top = top or float(np.nanmax(have))
     use = dict(pp, tr_lo=f"{1.1 * top / fs:.6g}", tr_hi="", tr_exclude="", tr_fix="", tr_use="", tr_own=())
-    out = []
-    for k in (i, j):
-        side = {}
-        for s, q in zip((1, -1), pairs[k]):
-            lines = []
-            for w in AV.members(q):
-                m = sharp(w["it"]).map2d()
-                if float(np.nanmax(np.abs(m.fast.values))) < 1.25 * top:     # 電流沒有掃到那麼大
-                    return None
-                one = next((g for g in T.item_parts(m, use, fs) if g["side"] == s), None)
-                if one is None:
-                    return None
-                lines.append((one["B"], np.where(np.isfinite(one["v"]), one["v"], one["d"])))
-            side[s] = lines
-        B = np.asarray(got[k]["B"], float)
-        mean, err = {}, {}
-        for s, lines in side.items():
-            Y = np.array([_on(B, b, y) for b, y in lines])
-            n = np.isfinite(Y).sum(axis=0)
-            mean[s] = np.where(n > 0, np.nansum(Y, axis=0) / np.maximum(n, 1), np.nan)
-            err[s] = np.full(len(B), 0.5 * got[k]["step"])
-            if np.isfinite(mean[s]).mean() < 0.7:
+    each = {}
+    for s, side in zip((1, -1), pair):
+        lines = []
+        for w in AV.members(side):
+            m = sharp(w["it"]).map2d()
+            if float(np.nanmax(np.abs(m.fast.values))) < 1.25 * top:         # 電流沒有掃到那麼大
                 return None
-            jump = np.abs(np.diff(mean[s][np.isfinite(mean[s])]))
-            if np.median(jump) > 0.03 * np.nanmedian(mean[s]):               # 每個磁場亂跳：不是同一個跳
+            one = next((g for g in T.item_parts(m, use, fs) if g["side"] == s), None)
+            if one is None:
                 return None
-        out.append(dict(B=B, p=mean[1], n=mean[-1], dc=mean[1] - mean[-1], de=np.hypot(err[1], err[-1])))
-    return look(*out, grid=0.5 * max(got[i]["step"], got[j]["step"]))
+            lines.append((one["B"], np.where(np.isfinite(one["v"]), one["v"], one["d"])))
+        each[s] = lines
+    B, mean = np.asarray(q["B"], float), {}
+    for s, lines in each.items():
+        Y = np.array([_on(B, b, y) for b, y in lines])
+        n = np.isfinite(Y).sum(axis=0)
+        mean[s] = np.where(n > 0, np.nansum(Y, axis=0) / np.maximum(n, 1), np.nan)
+        on = mean[s][np.isfinite(mean[s])]
+        if len(on) < 0.7 * len(B) or np.median(np.abs(np.diff(on))) > 0.03 * np.median(on):      # 每個磁場亂跳：不是同一個跳
+            return None
+    return dict(B=B, p=mean[1], n=mean[-1], dc=mean[1] - mean[-1], de=np.full(len(B), 0.7 * q["step"]), each=each)
+
+
+def upper(pairs, got, i, j, pp, fs):
+    """更上面的那一跳也照樣拆成兩部分 → look 的結果；沒有那一跳 → None。"""
+    tops = [float(np.nanmax(np.r_[got[k]["p"], got[k]["n"]])) for k in (i, j) if np.isfinite(np.r_[got[k]["p"], got[k]["n"]]).any()]
+    two = [high(pairs[k], got[k], pp, fs, max(tops)) for k in (i, j)] if tops else [None]
+    return look(*two, grid=0.5 * max(got[i]["step"], got[j]["step"])) if all(t is not None for t in two) else None
 
 
 def draw(ax, rows, ss, fs, unit, bu):
@@ -207,9 +210,14 @@ def draw(ax, rows, ss, fs, unit, bu):
     ax[0].set_title("往上、往下掃拆開的兩部分對溫度（誤差線 = 兩倍誤差）", fontsize=9)
     ax[0].legend(fontsize=7.5)
     lag, e = (np.array([r[3][k] for r in rows]) / ss for k in ("lag", "lag_e"))
-    ax[1].axhline(0, color="0.6", lw=0.9, gid="nohover")
     on = np.isfinite(lag)
+    if on.any():
+        ax[1].axhline(0, color="0.6", lw=0.9, gid="nohover")
     ax[1].errorbar(t[on], lag[on], yerr=e[on], fmt="o-", color=HU.ODD, ms=5, lw=1.2, elinewidth=1.0, capsize=3, label="_nolegend_")
+    if not on.any():
+        ax[1].text(0.5, 0.5, "每個溫度都看不出整條移了多少", transform=ax[1].transAxes, ha="center", va="center", fontsize=9.5, color="0.35")
+        ax[1].set_yticks([])
+        ax[1].set_xlim(ax[0].get_xlim())
     ax[1].set_ylabel(f"磁滯 ({bu})")
     ax[1].set_title("往上掃比往下掃多移多少" + ("" if on.all() else f"（{int((~on).sum())} 個溫度看不出來，沒有畫）"), fontsize=9)
     for one in ax:

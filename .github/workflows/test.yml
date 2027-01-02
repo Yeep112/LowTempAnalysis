@@ -23,21 +23,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # v2.191.0：每個平台的整套測試拆成兩台同時跑（四天從 11 分鐘長到 20 分鐘，快到 26 分鐘的上限）。兩半加起來剛好是整套（selftest.WINDOW），
-          # 收更新要全部的台都過才算過；每個平台的前半、後半都要在，少一半自我測試會擋（check_parts_v2191）
-          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜前半", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1" }
-          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜後半", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2" }
-          - { name: "Windows · Python 3.13｜前半", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1" }
-          - { name: "Windows · Python 3.13｜後半", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2" }
+          # v2.230.0：每個平台的整套測試分四台同時跑（v2.191.0 分兩台，久的那台又長到 25 分鐘）。四份加起來剛好是整套（selftest.share），
+          # 收更新要全部的台都過才算過；每個平台的四份都要在，少一份自我測試會擋（check_parts_v2191）。
+          # 免費帳號同時最多 20 台（Mac 5 台）：這裡 16（Mac 4）＋截圖 1＋輕量 2 = 19，不要再切
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜1/4", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1/4" }
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜2/4", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2/4" }
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜3/4", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "3/4" }
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜4/4", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "4/4" }
+          - { name: "Windows · Python 3.13｜1/4", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1/4" }
+          - { name: "Windows · Python 3.13｜2/4", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2/4" }
+          - { name: "Windows · Python 3.13｜3/4", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "3/4" }
+          - { name: "Windows · Python 3.13｜4/4", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "4/4" }
           # v2.96.0：介面截圖（3 種螢幕大小）＋效能量測自己一台，和上面的自我測試同時跑（以前接在 3.13 後面，一台要 15 分鐘）
           - { name: "Windows · 介面截圖（Python 3.13）", os: windows-latest, python: "3.13", bat: false, shots: true, only_shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
-          - { name: "Mac · Python 3.12｜前半", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1" }
-          - { name: "Mac · Python 3.12｜後半", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2" }
+          - { name: "Mac · Python 3.12｜1/4", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1/4" }
+          - { name: "Mac · Python 3.12｜2/4", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2/4" }
+          - { name: "Mac · Python 3.12｜3/4", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "3/4" }
+          - { name: "Mac · Python 3.12｜4/4", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "4/4" }
           # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x、matplotlib 3.5.x；
           # 2026-12-15 量測電腦的 Anaconda 是 matplotlib 3.5：色條沒有 get_subplotspec、沒有 matplotlib.layout_engine，改用一樣的版本測）
           # pyparsing 也用那時候的（Anaconda 3.0.x）：pyparsing 3.1 以後和 matplotlib 3.5 的數學式（$…$）不相容，量測電腦上沒有這個問題
-          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜前半", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "1" }
-          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜後半", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "2" }
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜1/4", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "1/4" }
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜2/4", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "2/4" }
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜3/4", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "3/4" }
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜4/4", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "4/4" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

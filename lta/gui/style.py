@@ -162,7 +162,7 @@ def _clean_axes(fig, ax, clean, skip, grid):
     import matplotlib as mpl
     rc = mpl.rcParams
     ax.tick_params(direction="out" if clean else rc["xtick.direction"])
-    if grid:
+    if grid and not getattr(ax, "_lta_no_grid", False):
         ax.grid(True, alpha=0.22 if clean else float(rc["grid.alpha"]),
                 linewidth=0.5 if clean else float(rc["grid.linewidth"]))
     ax._lta_clean = bool(clean)
@@ -185,7 +185,7 @@ def apply_style(fig, st):
         if is3d:
             ax.zaxis.label.set_size(st["ylabel"])
         is_map = any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images))
-        ax.grid(bool(st["grid"]) and not is_map)
+        ax.grid(bool(st["grid"]) and not is_map and not getattr(ax, "_lta_no_grid", False))
         _clean_axes(fig, ax, bool(st.get("clean")), is_map or is3d, bool(st["grid"]))
         ax.xaxis.label.set_size(st["xlabel"])
         ax.yaxis.label.set_size(st["ylabel"])

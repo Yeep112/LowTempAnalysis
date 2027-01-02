@@ -191,15 +191,9 @@ def _printwindow(root):
     return im
 
 
-def _png_window(app, max_w):
-    import io
-    import sys
-    root = app.root
-    root.update_idletasks()
-    if str(root.state()) == "iconic":
-        raise OSError("軟體視窗縮到最小了（請使用者把它打開，不用放在最上面）")
+def _shoot(root, platform):
     im = None
-    if sys.platform.startswith("win"):
+    if platform.startswith("win"):
         try:
             im = _printwindow(root)
         except Exception:
@@ -208,6 +202,19 @@ def _png_window(app, max_w):
         from PIL import ImageGrab
         x, y, w, h = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
         im = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+    return im
+
+
+def _png_window(app, max_w):
+    import io
+    import sys
+    root = app.root
+    root.update_idletasks()
+    if str(root.state()) == "iconic":
+        raise OSError("軟體視窗縮到最小了（請使用者把它打開，不用放在最上面）")
+    from ..gui import heatstrip
+    with heatstrip.hidden(app):                          # 量的時候的溫度（冷凍機 log）不給 AI（v2.230.0）
+        im = _shoot(root, sys.platform)
     if im.width > max_w:
         im = im.resize((max_w, int(im.height * max_w / im.width)))
     buf = io.BytesIO()

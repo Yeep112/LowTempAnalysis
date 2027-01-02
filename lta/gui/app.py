@@ -3964,12 +3964,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return [ax for ax in fig.axes if spec_of(ax) is not None and (ax.axison or getattr(ax, "name", "") == "3d") and ax.get_visible()]   # 3D 的 axison 一直是 False
 
     # ---------------------------------------------------------------- 多張圖：摺疊 / 顯示每一張
+    def _panels_key(self, a):
+        """收起來的是哪幾張，記在哪一格：分頁看的功能（JDE 的五頁，v2.230.0）一頁記一份，換頁不會藏錯張。"""
+        page = getattr(self.fig, "_lta_page", None)
+        return a.store_key if not page else f"{a.store_key}｜{page}"
+
     def _hidden_panels(self, a=None):
         a = a or self.current.get(self.category)
         if a is None:
             return []
-        out = pairbar.only_view(self, a, [int(k) for k in ((self._view.get("panels_hidden") or {}).get(a.store_key) or [])])
-        runs = (self._view.get("panels_hidden_runs") or {}).get(a.store_key)
+        out = pairbar.only_view(self, a, [int(k) for k in ((self._view.get("panels_hidden") or {}).get(self._panels_key(a)) or [])])
+        runs = (self._view.get("panels_hidden_runs") or {}).get(self._panels_key(a))
         if runs:                                         # 一筆一張的圖：記的是哪一筆 run，換了選取也不會藏到別筆（v2.130.0）
             from . import panels as PN
             out += [k for k, g in enumerate(PN.groups(self.fig)) if g["run"] in runs and k not in out]
@@ -4025,13 +4030,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         now = {i: g["run"] for i, g in enumerate(gs_now) if g["run"] is not None}
         allr = dict(self._view.get("panels_hidden_runs") or {})
-        runs = [r for r in allr.get(a.store_key) or [] if r not in now.values()] + [now[i] for i in sorted(cur) if i in now]
+        key = self._panels_key(a)
+        runs = [r for r in allr.get(key) or [] if r not in now.values()] + [now[i] for i in sorted(cur) if i in now]
         for name, d, val in (("panels_hidden", dict(self._view.get("panels_hidden") or {}), sorted(i for i in cur if i not in now)),
                              ("panels_hidden_runs", allr, sorted(runs))):
             if val:
-                d[a.store_key] = val
+                d[key] = val
             else:
-                d.pop(a.store_key, None)
+                d.pop(key, None)
             self._view[name] = d
         self._save_per_run()
         if replot and self.result is not None:
@@ -4092,7 +4098,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         found = False
         for name in ("panels_hidden", "panels_hidden_runs"):
             d = dict(self._view.get(name) or {})
-            if a is not None and d.pop(a.store_key, None) is not None:
+            if a is not None and d.pop(self._panels_key(a), None) is not None:
                 self._view[name] = d
                 found = True
         if found:
@@ -11502,6 +11508,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _render(self, fig, analysis, items, params):
         fig.clear()
+        fig._lta_page = fig._lta_passes = None             # 上一個功能留下的（v2.230.0）
         from . import noise_ui as NZ
         from ..core import spikes as SP, takenout as TO
         SP.USED.clear()
@@ -13489,7 +13496,28 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             lab = tk.Label(row, text="⚠ " + shown[0], bg=T.CARD, fg=T.WARNING, font=T.font(9), anchor="w", justify="left")
             lab.pack(fill="x")
             lab.bind("<Configure>", lambda e, w=lab: w.configure(wraplength=max(e.width - 4, 80)) if w.winfo_exists() else None)
+        self._show_how(row, [n for n, _v in sig])
         self._relayout_head()
+
+    def _show_how(self, row, names):
+        """結果卡下面一列「怎麼算」（v2.230.0，使用者 2027-01-02）：圖上直接讀不到的數字都寫公式；放不下寫「…」，停著看全部，點一下複製。"""
+        from .. import formulas as FM
+        a = self.current.get(self.category)
+        said = FM.of(a.name if a is not None else "", names)
+        more = FM.more(a.name if a is not None else "")
+        self._how_lines = said + more
+        if not self._how_lines:
+            return
+        bar = tk.Frame(row, bg=T.CARD, cursor="hand2")
+        bar.pack(fill="x")
+        head = tk.Label(bar, text="ƒ 怎麼算", bg=T.CARD, fg=T.ACCENTS[self.category]["text"], font=T.font(9, "bold"), cursor="hand2")
+        head.pack(side="left", padx=(0, T.px(6)))
+        lab = self._how_lab = tk.Label(bar, text="　·　".join(said or more), bg=T.CARD, fg=T.NOTE, font=T.font(9), anchor="w", width=1, cursor="hand2")
+        lab.pack(side="left", fill="x", expand=True)
+        one_line(lab)
+        for w in (bar, head, lab):
+            w.bind("<Button-1>", lambda e: self.copy_text("\n".join(self._how_lines), "「怎麼算」複製好了"))
+            Tooltip(w, lambda: "\n".join("・" + t for t in self._how_lines) + "\n點一下全部複製")
 
     def copy_cards(self, fmt="excel"):
         """v2.80.0：全部的結果卡複製成表格（excel / latex / markdown）。回傳複製的文字。"""
@@ -13870,6 +13898,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         sig = getattr(self, "_cards_sig", None) or ()
         if sig:
             parts.append("　".join(f"{n} = {v}" for n, v in sig))
+            from .. import formulas as FM
+            a = self.current.get(self.category)
+            parts += ["ƒ 怎麼算："] + ["・" + t for t in got] if (got := FM.of(a.name if a is not None else "", [n for n, _v in sig])) else []
         if self._fix_n:
             parts.append("一鍵：" + "、".join(getattr(self, "_fix_actions_shown", [])))
         return "\n".join(parts + ["點一下展開"])
@@ -14628,10 +14659,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except Exception:
             _swallowed()
             lines = []
+        from .. import formulas as FM                                         # 最後一段「怎麼算」（v2.230.0）：圖上直接讀不到的數字都寫公式
+        a = self.current.get(self.category)
+        how = (FM.of(a.name, [c[0] for c in (res.cards or [])]) + FM.more(a.name)) if a is not None else []
+        end = "\n\n" + "\n".join([FM.TITLE, *("・" + t for t in how)]) if how and str(res.text or "").strip() else ""
         if not lines:
-            return res.text
+            return str(res.text or "") + end
         first, _sep, rest = str(res.text or "").partition("\n\n")
-        return first + "\n\n" + "\n".join([NS.TITLE, *lines]) + ("\n\n" + rest if rest.strip() else "")
+        return first + "\n\n" + "\n".join([NS.TITLE, *lines]) + ("\n\n" + rest if rest.strip() else "") + end
 
     def _set_text(self, head, body, error=False):
         if (body or "").strip():
@@ -14852,7 +14887,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 t.insert("end", blk + sep)
                 continue
             key = hdr.strip()[:24]
-            opened = self._fold_open(key, key == "量測建議" or any(w in blk for w in self.FOLD_OPEN_WORDS))
+            opened = self._fold_open(key, key in ("量測建議", "怎麼算") or any(w in blk for w in self.FOLD_OPEN_WORDS))
             th, tb = f"fh{k}", f"fb{k}"
             t.insert("end", ("▾ " if opened else "▸ "), (th, "foldhdr"))
             t.insert("end", hdr + f"（{len(lines) - 1} 行）\n", (th, "foldhdr"))
